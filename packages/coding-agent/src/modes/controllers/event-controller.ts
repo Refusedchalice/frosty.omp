@@ -1260,7 +1260,22 @@ export class EventController {
 		// Events already queued behind an in-flight handler when focus swaps the subscription
 		// away belong to the old view: the dead subscription drops them instead of drawing them.
 		const subscription = { live: true };
-		const unsubscribe = session.subscribe(event => this.dispatchSessionEvent(event, subscription));
+		// Issue #22541: `session.subscribe` is fire-and-forget; an uncaught rejection
+		// (notably `AbortError` from `cancel()` after a mid-session daemon upgrade or
+		// turn abort) would surface as a process-level unhandledRejection and kill the
+		// interactive session.
+		const unsubscribe = session.subscribe(event => {
+			void this.dispatchSessionEvent(event, subscription).catch(err => {
+				if (err instanceof Error && err.name === "AbortError") {
+					logger.debug("Session event dispatch aborted", { eventType: event.type, error: err.message });
+					return;
+				}
+				logger.warn("Session event dispatch rejected", {
+					eventType: event.type,
+					error: err instanceof Error ? err.message : String(err),
+				});
+			});
+		});
 		this.ctx.unsubscribe = () => {
 			subscription.live = false;
 			unsubscribe();
