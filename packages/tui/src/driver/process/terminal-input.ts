@@ -274,6 +274,8 @@ export class ProcessTerminalInput implements TerminalInput {
 
 	// Keyboard negotiation.
 	#kittyFlags: number | null = null;
+	/** Kitty flags the parent terminal reported before omp pushed its own (0 for plain shells). */
+	#kittyInitialFlags: number | null = null;
 	#modifyOtherKeys = false;
 	#win32Input = false;
 	// Modes enabled after DECRQM confirmed them, restored on stop.
@@ -618,6 +620,7 @@ export class ProcessTerminalInput implements TerminalInput {
 		}
 
 		this.#kittyFlags = null;
+		this.#kittyInitialFlags = null;
 		this.#modifyOtherKeys = false;
 		this.#win32Input = false;
 		this.#decoder.kitty = false;
@@ -807,7 +810,14 @@ export class ProcessTerminalInput implements TerminalInput {
 
 	#popRestoreSequence(): string {
 		let out = "";
-		if (this.#kittyFlags !== null) out += "\x1b[<u";
+		if (this.#kittyFlags !== null) {
+			out += "\x1b[<u";
+			// Issue #23117: terminals like iTerm2 reset the kitty stack on OSC 133;A or after
+			// switchScreen(false) writes `CSI = flags;1 u`, turning a lone `CSI < u` pop into a
+			// no-op and stranding flags=5 in the shell. When the parent terminal reported 0 flags
+			// on entry, explicitly reset to 0 after popping so the shell never inherits CSI u.
+			if (this.#kittyInitialFlags === 0) out += "\x1b[=0;1u";
+		}
 		if (this.#titlePushed) out += "\x1b[23;0t";
 		if (this.#unicodeVersionPushed) out += WEZTERM_UNICODE_POP;
 		return out;
@@ -1176,6 +1186,7 @@ export class ProcessTerminalInput implements TerminalInput {
 		const flags = (this.#conpty ? 1 : 5) | (reported & 2);
 		out += `\x1b[>${flags}u`;
 		this.#kittyFlags = flags;
+		this.#kittyInitialFlags = reported;
 		this.#decoder.kitty = true;
 		this.#port.write(out);
 		this.#update({ kittyKeyboard: true });

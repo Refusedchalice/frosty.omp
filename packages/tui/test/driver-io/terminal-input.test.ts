@@ -283,6 +283,17 @@ describe("ProcessTerminalInput keyboard negotiation", () => {
 		await h.input.stop();
 		expect(h.writes.filter(write => write.includes("\x1b[>5u"))).toHaveLength(1);
 		expect(h.out().match(/\x1b\[<u/g)).toHaveLength(1);
+		expect(h.out()).not.toContain("\x1b[=0;1u");
+	});
+
+	it("#23117: resets kitty flags to 0 on stop when parent shell reported 0 flags", async () => {
+		const h = begin();
+		h.feed("\x1b[?0u", DA1, DA1, DA1);
+		expect(h.input.switchScreen(true)).toEqual({ before: "", after: "\x1b[>5u" });
+		expect(h.input.switchScreen(false)).toEqual({ before: "\x1b[<u", after: "\x1b[=5;1u" });
+		h.writes.length = 0;
+		await h.input.stop();
+		expect(h.out()).toContain("\x1b[<u\x1b[=0;1u");
 	});
 
 	it.each([
