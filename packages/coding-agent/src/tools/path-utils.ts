@@ -1443,6 +1443,12 @@ export interface ToolScopeOptions {
 	multipathStatHint?: string;
 	/** Materialize readable external URLs to local text files before scope derivation. */
 	resolveExternalUrl?: (rawPath: string) => Promise<ResolvedExternalSearchUrl | undefined>;
+	/**
+	 * Skip calling {@link expandDelimitedPathEntries} when the caller already expanded
+	 * delimited path lists — prevents a second pass from re-splitting missing spaced
+	 * entries from a `;`-list on whitespace (#23568).
+	 */
+	skipDelimitedExpansion?: boolean;
 }
 
 export interface ToolScopeResolution {
@@ -1485,7 +1491,9 @@ export async function resolveToolSearchScope(opts: ToolScopeOptions): Promise<To
 	if (normalizedRawPaths.some(rawPath => rawPath.length === 0)) {
 		throw new ToolError("Search scope entries must be non-empty paths or globs");
 	}
-	const rawPaths = await expandDelimitedPathEntries(normalizedRawPaths, cwd);
+	const rawPaths = opts.skipDelimitedExpansion
+		? normalizedRawPaths
+		: await expandDelimitedPathEntries(normalizedRawPaths, cwd);
 	if (rawPaths.some(rawPath => rawPath.length === 0)) {
 		throw new ToolError("Search scope entries must be non-empty paths or globs");
 	}

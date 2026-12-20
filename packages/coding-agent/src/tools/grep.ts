@@ -651,6 +651,7 @@ export class GrepTool implements AgentTool<typeof searchSchema, GrepToolDetails>
 					surfaceExactFilePaths: true,
 					fanOutFileTargets: true,
 					multipathStatHint: " (`path` list entries must each exist relative to cwd)",
+					skipDelimitedExpansion: true,
 				});
 				const { searchPath, isDirectory, multiTargets, exactFilePaths, missingPaths, globFilter } = scope;
 				const immutableSourcePaths = scope.immutableSourcePaths;
