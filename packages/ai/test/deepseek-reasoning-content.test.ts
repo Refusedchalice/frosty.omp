@@ -217,6 +217,28 @@ describe("DeepSeek reasoning_content tool-call replay", () => {
 				expect(turn).not.toHaveProperty("reasoning_text");
 			}
 		});
+
+		it("merges multiple thinking blocks into one leading ThinkChunk on Mistral (#23096)", () => {
+			const turn = assistantToolCall(model, [
+				{ type: "thinking", thinking: "first" },
+				{ type: "thinking", thinking: "second", thinkingSignature: "mistral-content-parts" },
+				{ type: "text", text: "Done." },
+			]);
+			const replay = convertMessages(model, { messages: [turn] }, model.compat).filter(
+				message => message.role === "assistant",
+			);
+			expect(replay).toHaveLength(1);
+			expect(replay[0]?.content).toEqual([
+				{
+					type: "thinking",
+					thinking: [
+						{ type: "text", text: "first" },
+						{ type: "text", text: "second" },
+					],
+				},
+				{ type: "text", text: "Done." },
+			]);
+		});
 	});
 });
 
