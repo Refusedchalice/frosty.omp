@@ -1055,3 +1055,31 @@ test("OpenCode Zen/Go discovery drops non-chat roster rows while keeping chat, d
 		}
 	}
 });
+
+test("OpenCode Go/Zen discovery honors gateway recommended_api for Responses-only models (#22008)", async () => {
+	const roster = {
+		data: [
+			{ id: "subq-savant-1.4-free", type: "chat", recommended_api: "responses" },
+			{ id: "future-savant-2.0-free", type: "chat", recommended_api: "responses" },
+			{ id: "future-claude-lane", type: "chat", recommended_api: "messages" },
+			{ id: "responses-only-array-model", type: "chat", supported_apis: ["responses"] },
+			{ id: "plain-chat-model", type: "chat" },
+		],
+	};
+	const mockFetch = (async () =>
+		new Response(JSON.stringify(roster), {
+			status: 200,
+			headers: { "content-type": "application/json" },
+		})) as unknown as typeof fetch;
+
+	const opts = opencodeGoModelManagerOptions({ apiKey: "test-key", fetch: mockFetch });
+	const discovered = await opts.fetchDynamicModels!();
+	expect(discovered).not.toBeNull();
+	const byId = new Map(discovered!.map(m => [m.id, m]));
+	expect(byId.get("subq-savant-1.4-free")?.api).toBe("openai-responses");
+	expect(byId.get("future-savant-2.0-free")?.api).toBe("openai-responses");
+	expect(byId.get("responses-only-array-model")?.api).toBe("openai-responses");
+	expect(byId.get("future-claude-lane")?.api).toBe("anthropic-messages");
+	expect(byId.get("future-claude-lane")?.baseUrl).toBe("https://opencode.ai/inference/go");
+	expect(byId.get("plain-chat-model")?.api).toBe("openai-completions");
+});

@@ -2177,6 +2177,41 @@ const OPENCODE_ZEN_CACHE_MIGRATION_MODEL_IDS = ["gemini-3.7-flash", "gemini-3.8-
 
 const OPENCODE_VARIANT_SUFFIXES = ["-contributor", "-free"] as const;
 
+/** Maps an OpenCode gateway `recommended_api` token to an OMP wire API (#22008). */
+function parseOpenCodeGatewayApi(raw: unknown): Api | undefined {
+	if (typeof raw !== "string") return undefined;
+	const token = raw.trim().toLowerCase();
+	if (!token) return undefined;
+	if (token === "responses" || token === "/responses" || token === "openai-responses") return "openai-responses";
+	if (token === "messages" || token === "/messages" || token === "anthropic" || token === "anthropic-messages") {
+		return "anthropic-messages";
+	}
+	if (
+		token === "chat" ||
+		token === "chat/completions" ||
+		token === "/chat/completions" ||
+		token === "openai-completions"
+	) {
+		return "openai-completions";
+	}
+	if (token === "google" || token === "gemini" || token === "google-generative-ai") return "google-generative-ai";
+	return undefined;
+}
+
+function openCodeAdvertisedApi(entry: OpenAICompatibleModelRecord): Api | undefined {
+	const recommended = parseOpenCodeGatewayApi(entry.recommended_api);
+	if (recommended) return recommended;
+	const supported = Array.isArray(entry.supported_apis)
+		? entry.supported_apis
+		: Array.isArray(entry.apis)
+			? entry.apis
+			: undefined;
+	if (supported && supported.length === 1) {
+		return parseOpenCodeGatewayApi(supported[0]);
+	}
+	return undefined;
+}
+
 /** Strips a billing-variant suffix (same transport as the base id); null when `id` is not a variant. */
 function openCodeBaseModelId(id: string): string | null {
 	const suffix = OPENCODE_VARIANT_SUFFIXES.find(suffix => id.endsWith(suffix) && id.length > suffix.length);
@@ -2268,7 +2303,7 @@ function openCodeModelManagerOptions(
 						if (typeof entry.type === "string" && entry.type.length > 0 && entry.type !== "chat") {
 							return null;
 						}
-						const api = resolveApi(defaults.id, defaults.api);
+						const api = resolveApi(defaults.id, openCodeAdvertisedApi(entry) ?? defaults.api);
 						const baseUrl = openCodeBaseUrlForApi(api, basePath);
 						const lineage = museSparkLineageSpec(defaults.id);
 						if (!reference && !lineage) return { ...defaults, name, api, baseUrl };
