@@ -115,19 +115,28 @@ export function alternatePlacement(row: string, y: number): { row: string; delet
 /** Dirty cells which row-string equality misses: an iTerm/SIXEL anchor draws into the rows above it. */
 export function rasterDamage(previous: readonly string[], next: readonly string[]): Uint8Array | undefined {
 	let damage: Uint8Array | undefined;
-	for (let y = 0; y < next.length; y++) {
+	for (let y = 0; y < previous.length; y++) {
 		const old = previous[y];
-		if (!old || old === next[y]) continue;
+		if (!old || old === next[y] || !old.includes("\x1b7\x1b[")) continue;
 		const match = ANCHOR.exec(old);
-		if (match) (damage ??= new Uint8Array(next.length)).fill(1, Math.max(0, y - Number(match[1])), y + 1);
+		if (!match) continue;
+		const start = Math.max(0, y - Number(match[1]));
+		const end = Math.min(next.length, y + 1);
+		if (start < end) (damage ??= new Uint8Array(next.length)).fill(1, start, end);
 	}
 	for (let y = 0; y < next.length; y++) {
-		if (previous[y] !== next[y]) continue; // Already repainting this anchor.
-		const match = ANCHOR.exec(next[y]!);
+		const cur = next[y]!;
+		if (!cur.includes("\x1b7\x1b[")) continue;
+		const match = ANCHOR.exec(cur);
 		if (!match) continue;
-		for (let r = Math.max(0, y - Number(match[1])); r < y; r++) {
+		const start = Math.max(0, y - Number(match[1]));
+		if (previous[y] !== cur) {
+			if (start < y) (damage ??= new Uint8Array(next.length)).fill(1, start, y);
+			continue;
+		}
+		for (let r = start; r < y; r++) {
 			if (previous[r] === next[r] && !damage?.[r]) continue;
-			(damage ??= new Uint8Array(next.length))[y] = 1;
+			(damage ??= new Uint8Array(next.length)).fill(1, start, y + 1);
 			break;
 		}
 	}

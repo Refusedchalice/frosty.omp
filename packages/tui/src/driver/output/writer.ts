@@ -917,9 +917,13 @@ export class FrameWriter {
 				}
 			}
 		}
+		const damaged =
+			!shift && (previousGraphics || this.#shownGraphics || pastGraphics)
+				? rasterDamage(this.#shown, stream)
+				: undefined;
 		const pen = shift
 			? this.#shifted(stream, past.length, viewport.length, streamWidths)
-			: this.#rewritten(stream, streamWidths, streamOsc66);
+			: this.#rewritten(stream, streamWidths, streamOsc66, damaged);
 		body += pen.out;
 		const written = pen.out !== "" || past.length > 0;
 
@@ -951,11 +955,16 @@ export class FrameWriter {
 	}
 
 	/** Write the changed rows of `stream` from the viewport top down (history first). */
-	#rewritten(stream: readonly string[], widths: readonly (number | undefined)[], osc66: boolean): Pen {
+	#rewritten(
+		stream: readonly string[],
+		widths: readonly (number | undefined)[],
+		osc66: boolean,
+		damaged?: Uint8Array,
+	): Pen {
 		const pen = new Pen(this.#cursorRow, this.#existing());
 		const shown = this.#shown;
 		for (let k = 0; k < stream.length; k++) {
-			if (k < shown.length && k < pen.limit && shown[k] === stream[k]) continue;
+			if (k < shown.length && k < pen.limit && shown[k] === stream[k] && !damaged?.[k]) continue;
 			pen.goto(k);
 			pen.out += drawRow(stream[k]!, this.#columns, osc66 ? coveredCells(stream, k) : 0, widths[k]);
 		}
@@ -1089,9 +1098,10 @@ export class FrameWriter {
 		this.#layoutFill(fill, fill.viewport.length, history ? this.#fillRows(history) : []);
 		const screen = this.#fillScreen(fill, false);
 		const osc66 = screen.some(row => row.includes("\x1b]66;"));
+		const damaged = rasterDamage(fill.screen, screen);
 		let body = "";
 		for (let row = 0; row < screen.length; row++) {
-			if (screen[row] === fill.screen[row]) continue;
+			if (screen[row] === fill.screen[row] && !damaged?.[row]) continue;
 			body += `${position(row, 0)}${drawRow(screen[row]!, this.#columns, osc66 ? coveredCells(screen, row) : 0)}`;
 		}
 		if (screen.length < fill.screen.length) body += `${position(screen.length, 0)}${ERASE_DOWN}`;

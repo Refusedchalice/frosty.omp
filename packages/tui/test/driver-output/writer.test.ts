@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { anchoredRows } from "@oh-my-pi/pi-tui/driver/images/anchor";
+import { anchoredRows, RESERVED_ROW } from "@oh-my-pi/pi-tui/driver/images/anchor";
+import { rasterDamage } from "@oh-my-pi/pi-tui/driver/images/viewport";
 import { drawRow } from "@oh-my-pi/pi-tui/driver/output/ansi";
 import { duplicated, lines, Vt } from "./vt";
 
@@ -138,6 +139,57 @@ describe("images", () => {
 		expect(restored.slice(0, restored.search(/\x1b\[\d*B|\n/))).not.toMatch(/\x1b\[\d*K/);
 		// The row still loses the older, wider row's text.
 		expect(vt.screen().slice(0, 5)).toEqual(["prose", "", "", "", "more"]);
+	});
+
+	it("clears overlapping reserved rows before repainting a shifted inline SIXEL image (#22800)", () => {
+		const vt = new Vt({ columns: 30, rows: 8 });
+		const sixel = '\x1bP9;1;0q"1;1;20;18#0~\x1b\\';
+		const diagram = anchoredRows(sixel, 3);
+		// Frame 1: diagram spans rows 1..3 (anchor at row 3).
+		vt.present({ viewport: ["header", ...diagram, "footer"], cursor: null });
+
+		// Frame 2: diagram shifts up by 1 row to span rows 0..2 (anchor at row 2).
+		// Row 1 is RESERVED_ROW in both frames and must still be cleared before row 2 draws the SIXEL.
+		const shiftUp = vt.writes.length;
+		vt.present({ viewport: [...diagram, "footer", "extra"], cursor: null });
+		const upBytes = vt.since(shiftUp);
+		const sixelPos = upBytes.indexOf(sixel);
+		expect(sixelPos).toBeGreaterThan(0);
+		// Before the anchor emits `\x1b[2K` + SIXEL on row 2, rows 0 and 1 must both emit `\x1b[K` clears.
+		const beforeAnchor = upBytes.slice(0, sixelPos);
+		expect(beforeAnchor.match(/\r\x1b\[0m\x1b\[K/g)?.length).toBe(2);
+
+		// Frame 3: identical frame emits zero bytes (no spurious damage).
+		const idle = vt.writes.length;
+		vt.present({ viewport: [...diagram, "footer", "extra"], cursor: null });
+		expect(vt.since(idle)).toBe("");
+
+		// Frame 4: diagram shifts down by 1 row back to rows 1..3 (anchor at row 3).
+		// Row 1 is RESERVED_ROW in both frames and must be cleared before row 3 paints.
+		const shiftDown = vt.writes.length;
+		vt.present({ viewport: ["header", ...diagram, "footer"], cursor: null });
+		const downBytes = vt.since(shiftDown);
+		const downSixelPos = downBytes.indexOf(sixel);
+		expect(downSixelPos).toBeGreaterThan(0);
+		expect(downBytes.slice(0, downSixelPos).match(/\r\x1b\[0m\x1b\[K/g)?.length).toBe(2);
+	});
+
+	it("clears upper reserved rows when a shrinking inline frame drops a SIXEL anchor (#22800)", () => {
+		const vt = new Vt({ columns: 30, rows: 8 });
+		const sixel = '\x1bP9;1;0q"1;1;20;18#0~\x1b\\';
+		const diagram = anchoredRows(sixel, 3);
+		// Frame 1: 4 rows with anchor on row 3 painting rows 1..3.
+		vt.present({ viewport: ["header", ...diagram], cursor: null });
+
+		// Frame 2: shrinks to 3 rows keeping RESERVED_ROW on rows 1 and 2; old anchor on row 3 disappears.
+		const shrink = vt.writes.length;
+		vt.present({ viewport: ["header", RESERVED_ROW, RESERVED_ROW], cursor: null });
+		const bytes = vt.since(shrink);
+		// Both surviving upper rows (1 and 2) must be explicitly cleared so no ghost SIXEL pixels survive.
+		expect(bytes.match(/\r\x1b\[0m\x1b\[K/g)?.length).toBe(2);
+
+		const damage = rasterDamage(["header", ...diagram], ["header", RESERVED_ROW, RESERVED_ROW]);
+		expect(Array.from(damage ?? [])).toEqual([0, 1, 1]);
 	});
 });
 
