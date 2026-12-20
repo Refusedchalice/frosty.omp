@@ -13,17 +13,37 @@ export function parseToolCallArguments(json: string | undefined): ToolCall["argu
 }
 
 /**
+ * Maximum raw `function_call.arguments` length preserved verbatim when valid JSON.
+ * OpenAI Responses rejects `function_call.arguments` longer than 1,048,576 chars
+ * with HTTP 400 (`string too long`); compacting insignificant JSON whitespace
+ * outside string values rescues replay without truncating real data (#22900).
+ */
+export const MAX_REPLAYABLE_RAW_ARGUMENTS_LENGTH = 1_048_576;
+
+/**
+ * Strip insignificant whitespace from valid JSON arguments only when the raw
+ * string exceeds {@link MAX_REPLAYABLE_RAW_ARGUMENTS_LENGTH}. Preserves whitespace
+ * inside string values and never truncates genuinely oversized values (#22900).
+ */
+export function compactOversizedJsonArguments(raw: string, parsed: unknown): string {
+	if (raw.length <= MAX_REPLAYABLE_RAW_ARGUMENTS_LENGTH) return raw;
+	const compact = JSON.stringify(parsed);
+	return compact !== undefined && compact.length < raw.length ? compact : raw;
+}
+
+/**
  * Native Responses `function_call.arguments` to persist for replay.
  *
  * {@link parseToolCallArguments} repairs some invalid JSON (e.g. `"name": ,`) and the tool runs with the
  * repaired value; replay must carry what was executed (#14155), not the {@link invalidToolCallArguments}
  * diagnostic it substitutes for stored arguments that do not parse (#15568).
- * Returns `raw` when it already parses or the arguments were unrepairable, else the executed arguments.
+ * Returns `raw` when it already parses (compacting only oversized insignificant JSON whitespace, #22900)
+ * or the arguments were unrepairable, else the executed arguments.
  */
 export function replayableToolCallArguments(raw: string, executed: ToolCall["arguments"]): string {
 	try {
-		JSON.parse(raw);
-		return raw;
+		const parsed: unknown = JSON.parse(raw);
+		return compactOversizedJsonArguments(raw, parsed);
 	} catch {
 		return executed && typeof executed === "object" && "__parseError" in executed ? raw : JSON.stringify(executed);
 	}

@@ -3,7 +3,7 @@ import type { ResponseInput, ResponseInputItem } from "./providers/openai-respon
 import { isMalformedToolCallName, redactSensitiveCredentials } from "./providers/transform-messages";
 export { normalizeToolCallId } from "./providers/transform-messages";
 import type { CacheRetention, OpenAIResponsesHistoryPayload, ProviderPayload } from "./types";
-import { invalidToolCallArguments } from "./utils/tool-call-arguments";
+import { compactOversizedJsonArguments, invalidToolCallArguments } from "./utils/tool-call-arguments";
 
 type OpenAIResponsesReplayItem = ResponseInput[number];
 const NON_WHITESPACE_RE = /\S/;
@@ -641,8 +641,8 @@ function replayFunctionCallArguments(item: FunctionCallReplayItem): string {
 	let replay = "{}";
 	if (typeof raw === "string" && raw.trim().length > 0) {
 		try {
-			JSON.parse(raw);
-			replay = raw;
+			const parsed: unknown = JSON.parse(raw);
+			replay = compactOversizedJsonArguments(raw, parsed);
 		} catch (error) {
 			replay = JSON.stringify(invalidToolCallArguments(raw, error));
 		}

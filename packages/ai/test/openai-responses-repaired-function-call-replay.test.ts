@@ -3,6 +3,7 @@ import type { ResponseStreamEvent } from "@oh-my-pi/pi-ai/providers/openai-respo
 import { processResponsesStream } from "@oh-my-pi/pi-ai/providers/openai-shared";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai/types";
 import { createOpenAIResponsesHistoryPayload } from "@oh-my-pi/pi-ai/utils";
+import { replayableToolCallArguments } from "@oh-my-pi/pi-ai/utils/tool-call-arguments";
 import { assistantMessage, replayInput, responsesModel, toolResult, type WireItem } from "./helpers/tai4";
 
 const model = responsesModel({
@@ -84,4 +85,30 @@ it("does not crash on a relaxed scalar function-call argument", async () => {
 	expect(JSON.stringify(toolCall.arguments)).toBe('"hello"');
 	const nativeCall = nativeItems.find(item => item.type === "function_call");
 	expect(JSON.parse(String(nativeCall?.arguments))).toBe("hello");
+});
+
+it("compacts oversized insignificant JSON whitespace on replay while preserving string spaces and huge values (#22900)", async () => {
+	const raw = `{"value":"a  b",${" ".repeat(1_048_576)}"n":1}`;
+	const executed = JSON.parse(raw) as Record<string, unknown>;
+	expect(replayableToolCallArguments(raw, executed)).toBe('{"value":"a  b","n":1}');
+
+	// Already-persisted history items with oversized JSON whitespace also compact cleanly on replay.
+	const persisted: AssistantMessage = assistantMessage(model, [
+		{ type: "toolCall", id: "call_ws|fc_call_ws", name: "bash", arguments: executed },
+	]);
+	persisted.providerPayload = createOpenAIResponsesHistoryPayload(model.provider, [
+		{ type: "function_call", id: "fc_call_ws", call_id: "call_ws", name: "bash", arguments: raw },
+	]);
+	const input = replayWithResults(persisted);
+	const replayedCall = input.find(item => item.type === "function_call" && item.call_id === "call_ws");
+	expect(replayedCall?.arguments).toBe('{"value":"a  b","n":1}');
+	expect(input.at(-1)).toMatchObject({ type: "function_call_output", call_id: "call_ws" });
+
+	// Genuinely oversized string values are never silently truncated; normal formatted JSON stays verbatim.
+	const genuineHuge = JSON.stringify({ value: "x".repeat(1_050_000) });
+	expect(replayableToolCallArguments(genuineHuge, JSON.parse(genuineHuge) as Record<string, unknown>)).toBe(
+		genuineHuge,
+	);
+	const normalPretty = '{\n  "value": "a  b",\n  "n": 1\n}';
+	expect(replayableToolCallArguments(normalPretty, executed)).toBe(normalPretty);
 });
