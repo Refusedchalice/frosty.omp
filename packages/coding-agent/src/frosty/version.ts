@@ -8,7 +8,7 @@
  */
 
 export const FROSTY_NAME = "frosty.omp";
-export const FROSTY_VERSION = "0.12.0";
+export const FROSTY_VERSION = "0.13.0";
 
 /** True when launched as `frosty.omp` (set by `scripts/frosty-omp`). */
 export function isFrostyBrand(): boolean {
