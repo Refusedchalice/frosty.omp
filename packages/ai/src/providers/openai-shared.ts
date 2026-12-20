@@ -1270,6 +1270,7 @@ export function resolveOpenAICompatPolicy<TApi extends Api>(
 function encodeChatCompletionsDisabledReasoning(
 	params: OpenAICompletionsParams,
 	disableMode: OpenAIReasoningDisableMode,
+	compat?: OpenAICompatPolicy["compat"],
 ): void {
 	delete params.reasoning_effort;
 	switch (disableMode) {
@@ -1281,6 +1282,12 @@ function encodeChatCompletionsDisabledReasoning(
 			break;
 		case "qwen-enable-thinking-false":
 			params.enable_thinking = false;
+			// Mirror the twin emission used for `preserve_thinking` and `reasoning_effort`:
+			// llama-server ignores top-level `enable_thinking: false` and reads
+			// `chat_template_kwargs.enable_thinking` for Qwen 3.8+/4 templates (#23180).
+			if (compat?.qwenTemplateReasoningEffort) {
+				params.chat_template_kwargs = { ...params.chat_template_kwargs, enable_thinking: false };
+			}
 			break;
 		case "qwen-template-false":
 			params.chat_template_kwargs = { ...params.chat_template_kwargs, enable_thinking: false };
@@ -1355,7 +1362,7 @@ export function applyChatCompletionsCompatPolicy(params: OpenAICompletionsParams
 		switch (reasoning.disableMode) {
 			case "zai-thinking-disabled":
 				if (reasoning.wireEffort === "none") {
-					encodeChatCompletionsDisabledReasoning(params, reasoning.disableMode);
+					encodeChatCompletionsDisabledReasoning(params, reasoning.disableMode, policy.compat);
 					return;
 				}
 				if (reasoning.dialect === "kimi" && reasoning.wireEffort !== undefined) {
@@ -1439,7 +1446,7 @@ export function applyChatCompletionsCompatPolicy(params: OpenAICompletionsParams
 		params.reasoning_effort = reasoning.wireEffort as Effort;
 		return;
 	}
-	encodeChatCompletionsDisabledReasoning(params, reasoning.disableMode);
+	encodeChatCompletionsDisabledReasoning(params, reasoning.disableMode, policy.compat);
 }
 
 export function applyChatCompletionsReasoningParams(

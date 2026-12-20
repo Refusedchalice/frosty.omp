@@ -315,6 +315,30 @@ describe("Qwen chat-template wire shape", () => {
 			{ reasoning: Effort.Medium },
 			{ enable_thinking: true },
 		],
+		[
+			// #23180: Qwen4 on llama.cpp accepts `off` without clamping to low and
+			// mirrors `enable_thinking: false` into `chat_template_kwargs` so llama-server applies it.
+			"llama.cpp Qwen4 reasoning disabled (#23180)",
+			{ id: "qwen4-35b-a3b" },
+			{ disableReasoning: true },
+			{
+				enable_thinking: false,
+				preserve_thinking: true,
+				chat_template_kwargs: { preserve_thinking: true, enable_thinking: false },
+			},
+		],
+		[
+			// #23180: Qwen4 enabled effort keeps twin emission intact.
+			"llama.cpp Qwen4 effort high (#23180)",
+			{ id: "qwen4-35b-a3b" },
+			{ reasoning: Effort.High },
+			{
+				enable_thinking: true,
+				reasoning_effort: Effort.High,
+				preserve_thinking: true,
+				chat_template_kwargs: { preserve_thinking: true, reasoning_effort: Effort.High },
+			},
+		],
 	])("%s", (_label, overrides, options, expected) => {
 		const model = localQwenModel(overrides);
 		const params = chatParams();
@@ -322,6 +346,13 @@ describe("Qwen chat-template wire shape", () => {
 		const { enable_thinking, reasoning_effort, preserve_thinking, chat_template_kwargs } = params;
 		const wire: QwenWire = { enable_thinking, reasoning_effort, preserve_thinking, chat_template_kwargs };
 		expect(wire).toEqual(expected);
+	});
+
+	it("#23180: llama.cpp Qwen4 allows thinking off while Qwen3.8 still requires effort", () => {
+		const qwen4 = localQwenModel({ id: "qwen4-35b-a3b" });
+		const qwen38 = localQwenModel({ id: "qwen3.8-27b" });
+		expect(qwen4.thinking?.requiresEffort).not.toBe(true);
+		expect(qwen38.thinking?.requiresEffort).toBe(true);
 	});
 });
 
