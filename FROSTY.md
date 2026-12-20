@@ -1,6 +1,6 @@
-# Developing `frosty.omp` (`v0.13.0`)
+# Developing `frosty.omp` (`v0.14.0`)
 
-`frosty.omp` (`v0.13.0`) is a full 1:1 MIT-licensed fork of [`oh-my-pi`](https://github.com/can1357/oh-my-pi) (`19.8.4`)
+`frosty.omp` (`v0.14.0`) is a full 1:1 MIT-licensed fork of [`oh-my-pi`](https://github.com/can1357/oh-my-pi) (`19.8.4`)
 running directly from TypeScript source via Bun — **every edit under `packages/`
 takes effect immediately the next time you run `frosty.omp`**, with zero rebuild step.
 
@@ -71,14 +71,35 @@ A built-in, zero-tool-bloat defensive security engine protecting BOTH the main a
   ```
   Env defaults: `FROSTY_SHIELD=off|audit|standard|strict`, `FROSTY_SHIELD_ALLOW_RULES`, `FROSTY_SHIELD_ALLOW_PATHS`, `FROSTY_EGRESS_ALLOW`, `FROSTY_EGRESS_DENY`, `FROSTY_AUDIT_LOG`.
 
-### 4. Direct Anthropic Provider Retired (`v0.12.0`)
+### 4. Tern Native GPU Terminal Workspace Integration (`v0.14.0`, MIT)
+First-class integration with [**Tern**](https://github.com/stencil-hq/tern) ([stencil.so/tern](https://stencil.so/tern)), Stencil Labs' MIT-licensed Rust-native GPU terminal workspace and Tern Surface Protocol (`TSP v1`):
+- **CLI Subcommand (`frosty.omp tern`):**
+  ```text
+  frosty.omp tern [dir]           # launch frosty.omp natively inside Tern (`tern -e frosty.omp`)
+  frosty.omp tern status [--json] # inspect live TSP v1 surface, negotiated features, binary & daemon
+  frosty.omp tern doctor          # verify Tern binary, TSP handshake, multiplexers & Linux Wayland/X11
+  frosty.omp tern install         # install Tern via Stencil's SPKI-signed MIT release installer
+  frosty.omp tern uninstall       # uninstall Tern (keeps settings and sessions)
+  frosty.omp tern plain           # run frosty.omp inside Tern with TERN_TSP=0 plain fallback
+  frosty.omp tern ls              # list active Tern sessions, tabs, and blocks
+  frosty.omp tern info            # overview of how Tern works with frosty.omp
+  ```
+- **Interactive Slash Command (`/tern`):** Check live TSP features (`/tern status`, `/tern doctor`, `/tern info`), open files directly in Tern native file blocks (`/tern open <file[:line]>`), split Tern panes (`/tern split right`), list daemon sessions (`/tern ls`), or install Tern (`/tern install [--run]`). Also surfaced in `/frosty`.
+- **Automatic Native Pane Awareness:** Launching `frosty.omp` directly in a Tern pane automatically injects Tern's workspace command note (`TERN_SYSTEM_NOTE`) when not already present, so the agent knows how to run `tern ls`, `tern open`, `tern split`, and `tern docs`.
+- **Latest Dec 2026 Upstream Tern / TSP Upgrades Ported:**
+  - **Hibernation Wake Hold (`can1357/oh-my-pi@8c70581`):** Captures `TERN_HIBERNATE_RESUME` at startup and holds the first native TSP frame (`holdFirstFrame` / `Host.releaseFirstFrame()`) until `renderInitialMessages()` completes, eliminating the blank welcome flash when Tern wakes a hibernated chat after quit/reboot.
+  - **Native Extension Link Click Routing (`can1357/oh-my-pi#23683` by `@materemias`):** Adds `TspMarkdownProps.links` and wires `pi.registerLinkScheme` through `NativeBackend` and the `md` painter so clicking extension links in Tern's native view raises `link_activate` whenever Tern advertises its `links` feature.
+  - **Progressive Streaming Ask SVGs (`can1357/oh-my-pi@7b80b80`):** Emits trailing `ask` `<svg>` blocks as append-only streaming fences so Tern draws shapes progressively as tool arguments stream instead of resetting the figure on each chunk.
+  - **Withdrawn Tray Cleanup & Display Refresh (`can1357/oh-my-pi#23627` by `@Xytronix`):** Clears published tray cards and peek details when Tern withdraws the tray feature, preserves action/mention/wait routing without tray cards, retires finished tangent notes when off, and refreshes Pinned Agents, live previews, and model badges live on setting edits.
+
+### 5. Direct Anthropic Provider Retired (`v0.12.0`)
 The built-in direct `anthropic` provider (`anthropic` and `anthropic-long-lived` logins) has been retired and removed for now in `frosty.omp`:
 - Added `"anthropic"` to `retired-providers` in `packages/catalog/src/compat/rules/runtime/behavior.kdl`, removed `auth/anthropic*.kdl` and `providers/anthropic.kdl`, recompiled `rules.json`, and stripped `"anthropic"` from bundled `models.json`.
 - Removed direct Anthropic from `/login`, `/models`, `ModelRegistry`, `PROVIDER_DESCRIPTORS`, `MODELS_DEV_PROVIDER_DESCRIPTORS`, `ANTHROPIC_API_KEY` / `ANTHROPIC_OAUTH_TOKEN` env auto-auth, usage polling/ranking, `/usage reset`, direct `ANTHROPIC_SEARCH_API_KEY` web search, and CLI help output.
 - Hardened `providerPauseReason` and `isProviderLockedCrossMatch` so retired providers cannot read legacy credentials, issue requests, be unpaused, or silently re-bind legacy `anthropic/*` selectors onto an aggregator like OpenRouter.
 - Preserved the `anthropic-messages` wire protocol (`packages/ai/src/providers/anthropic.ts`), Claude model taxonomy/class rules, non-Anthropic Messages providers (`zai`, `minimax`, `minimax-code`, `kimi-code`, `opencode-go`, `opencode-zen`), and third-party gateways (`openrouter`, `amazon-bedrock`, `google-vertex`, `github-copilot`, `gitlab-duo`, etc.) cleanly so direct Anthropic remains straightforward to restore later if desired.
 
-### 5. Upstream `oh-my-pi` Bug Fixes Included in `v0.13.0`
+### 6. Upstream `oh-my-pi` Bug Fixes Included in `v0.14.0`
 Every fix lives in its own atomic, cherry-pickable commit referencing the upstream [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi) issue and reporter, with regression tests in `packages/coding-agent/test/frosty/upstream-fixes.test.ts`, `packages/ai/test/`, `packages/browser-relay/test/`, `packages/catalog/test/`, `packages/coding-agent/test/`, `packages/collab-web/test/`, `packages/stats/test/`, `packages/tui/test/`, and `packages/utils/test/`:
 
 | Upstream Issue | Reported By | Summary & Root Cause Fixed | Files |
@@ -171,10 +192,15 @@ Every fix lives in its own atomic, cherry-pickable commit referencing the upstre
 | [`#23596`](https://github.com/can1357/oh-my-pi/issues/23596) | `@thomas-landry` | **`/restart` hangs at 100% CPU when a subagent has a bash call still running:** Guards `AgentSession.#endLoop` and `#openRun` against reopening `#runActive` on a disposed session and exits `task/executor.ts` `settle()` cleanly on `session.isDisposed`, preventing a microtask-only `waitForRunEnd()` spin loop. | `packages/coding-agent/src/session/agent-session.ts`, `task/executor.ts` |
 | [`#23600`](https://github.com/can1357/oh-my-pi/issues/23600) | `@CTristan` | **Mirrored Chat Completions reasoning duplicated when `reasoning_content` and `reasoning_details` use differing chunk boundaries:** Tracks per-channel `#pending` buffers in `StreamingReasoningStream`, preserves partial match progress when a mirror runs ahead or emits a placeholder overrun, and syncs identical-frame skipped details via `syncMirror()`. | `packages/ai/src/utils/streaming-reasoning.ts`, `providers/openai-completions.ts` |
 | [`#23616`](https://github.com/can1357/oh-my-pi/issues/23616) | `@Minidoracat` | **`Ctrl+L` live voice toggle double-tap/key-repeat immediately redials after hanging up:** Added a 1,000 ms post-hang-up restart guard (`RESTART_GUARD_MS`) in `LiveCommandController` recorded in `#finish()` and checked before and after awaiting `#settling`. | `packages/coding-agent/src/modes/controllers/live-command-controller.ts` |
+| [`#23627`](https://github.com/can1357/oh-my-pi/pull/23627) | `@Xytronix` | **Tern tray: withdrawn tray cards remain stale and agent display setting edits are ignored:** Clears published tray cards and peek details when Tern withdraws the tray feature, preserves receipt/thread/mention/wait routing without tray cards, retires finished tangent notes, and refreshes Pinned Agents, live previews, and model badges on setting edits. | `packages/coding-agent/src/modes/{tray,interactive-mode}.ts` |
+| [`#23683`](https://github.com/can1357/oh-my-pi/pull/23683) | `@materemias` | **Tern native view ignores extension-registered link schemes (`pi.registerLinkScheme`):** Added `TspMarkdownProps.links` and wired `NativeBackend` and the `md` painter so Tern's `links` feature routes claimed link clicks back into `link_activate`. | `packages/wire/src/tsp.ts`, `packages/tui/src/{native/{backend,reconcile},term/painters/md}.ts`, `packages/coding-agent/src/{modes/interactive-mode,extensibility/extensions/types,ui/transcript/messages/assistant-message}.ts` |
+| [`7b80b80`](https://github.com/can1357/oh-my-pi/commit/7b80b80) | Stencil Labs | **Tern: streaming `ask` `<svg>` diagrams reset on every update:** Marks the trailing `<svg>` block (`last`) and sends an append-only open fence without parser-synthesized closing tags so Tern renders shapes progressively. | `packages/coding-agent/src/{tools/html-form/parse,ui/tools/ask}.ts` |
+| [`8c70581`](https://github.com/can1357/oh-my-pi/commit/8c70581) | Stencil Labs | **Tern hibernation wake flashes empty welcome screen before transcript loads:** Captures `TERN_HIBERNATE_RESUME` at startup and holds the first native frame (`holdFirstFrame` / `Host.releaseFirstFrame()`) until `renderInitialMessages()` completes. | `packages/coding-agent/src/{cli,main,modes/interactive/frame,ui/shell/shell,utils/hibernation-wake}.ts`, `packages/tui/src/{host,native/{backend,screens}}.ts` |
 | *(hardening)* | — | **Tokenizer non-iterable `message.content` crash:** Guards `reasoningPayload()` and `#countAssistantTokens()` with `Array.isArray(message.content)`. | `packages/agent/src/tokenizer.ts` |
 
-### 6. Credits & Licensing
+### 7. Credits & Licensing
 - **Upstream `oh-my-pi` (`omp`):** Copyright (c) 2025 Mario Zechner, Copyright (c) 2025–2026 Can Bölük, Copyright (c) 2026 Stencil Labs, Inc. — MIT License ([`LICENSE`](./LICENSE), [`NOTICE.md`](./NOTICE.md)).
+- **Tern (`stencil-hq/tern`):** Rust-native GPU terminal workspace & Tern Surface Protocol (TSP) — Copyright (c) 2026 Stencil Labs, Inc. — MIT License ([`github.com/stencil-hq/tern`](https://github.com/stencil-hq/tern)).
 - **Bundled Persistent Mode:** Adapted from [`MiaAI-Lab/omp-persistent-mode`](https://github.com/MiaAI-Lab/omp-persistent-mode) (Copyright (c) 2026 MiaAI-Lab — MIT), originally ported from [`dsh-persistent-mode`](https://github.com/Matthew-Laplace/dsh-persistent-mode) (Copyright (c) 2026 syc — MIT).
 - **Upstream bug reports:** Credited per-issue in the table above and in every corresponding commit message (`Upstream oh-my-pi issue #<id> (reported by @<handle>)`).
 
