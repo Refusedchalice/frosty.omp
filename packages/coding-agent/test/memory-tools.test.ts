@@ -562,6 +562,26 @@ describe("Mnemopi retain and learn", () => {
 		expect(await workingRows(state.memory)).toEqual([]);
 		expect(await skillMinted()).toBe(false);
 	});
+
+	it("treats an all-blank strict-mode skill placeholder as absent on lesson-only learn calls (#22888)", async () => {
+		const state = registerMnemopiState();
+		const session = mnemopiSession({ "autolearn.enabled": true });
+		const learn = LearnTool.createIf(session)!;
+		const blankSkill = { action: "update", name: "", description: "   ", body: "\n" } as const;
+
+		expect(learn.approval({ memory: "lesson only", skill: blankSkill })).toBe("read");
+		const result = await learn.execute("learn-blank-skill", { memory: "lesson only", skill: blankSkill });
+		expect(textOf(result)).toBe("Lesson stored.");
+		expect(result.details).toEqual({ skill: null });
+		expect(await workingRows(state.memory)).toEqual([{ content: "lesson only" }]);
+
+		// A partially filled skill still requires write approval and surfaces validation errors.
+		const partialSkill = { action: "create", name: "", description: "Real skill", body: "# Body" } as const;
+		expect(learn.approval({ memory: "second lesson", skill: partialSkill })).toBe("write");
+		await expect(
+			learn.execute("learn-partial-skill", { memory: "second lesson", skill: partialSkill }),
+		).rejects.toThrow(/Invalid skill name/i);
+	});
 });
 
 describe("global memory scope exposure", () => {

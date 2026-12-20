@@ -44,6 +44,18 @@ function textResult(text: string, details: Record<string, unknown>, isError?: tr
 	return { content: [{ type: "text", text }], ...(isError && { isError }), details };
 }
 
+/**
+ * Strict-schema providers can serialize optional `skill` as an all-blank object
+ * (`{ action: "update", name: "", description: "", body: "" }`) on lesson-only
+ * calls; treat an all-blank payload as absent while still validating any payload
+ * with a non-blank name, description, or body (#22888).
+ */
+function normalizeOptionalSkill(skill: LearnParams["skill"] | null | undefined): LearnParams["skill"] | undefined {
+	if (!skill) return undefined;
+	if (!skill.name.trim() && !skill.description.trim() && !skill.body.trim()) return undefined;
+	return skill;
+}
+
 function isClaimedSkillName(name: string): boolean {
 	let safeName: string;
 	try {
@@ -63,7 +75,9 @@ export class LearnTool implements AgentTool<LearnSchema> {
 	/** A global lesson reaches every project's recall, so it needs the same approval as a file write. */
 	readonly approval = (args: unknown) => {
 		const params = args as Partial<LearnParams>;
-		return params.skill || params.scope === "global" || cfgMemoryBackend.get(this.session.settings) === "local"
+		return normalizeOptionalSkill(params.skill) ||
+			params.scope === "global" ||
+			cfgMemoryBackend.get(this.session.settings) === "local"
 			? "write"
 			: "read";
 	};
@@ -88,7 +102,7 @@ export class LearnTool implements AgentTool<LearnSchema> {
 
 	async execute(toolCallId: string, params: LearnParams): Promise<AgentToolResult> {
 		const memoryMessage = await this.#storeLesson(toolCallId, params);
-		const skill = params.skill;
+		const skill = normalizeOptionalSkill(params.skill);
 		if (!skill) return textResult(`${memoryMessage}.`, { skill: null });
 
 		// A managed skill resolves below an authored one of the same name, so minting it would never surface.
