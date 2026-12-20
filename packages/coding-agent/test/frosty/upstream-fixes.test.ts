@@ -5,6 +5,7 @@
  * - #22924: Zellij OSC 7501 `working` status cleared by OSC 133 prompt marks
  * - #22932: Idle sleep hold paused while waiting on blocking `ask`/approval dialogs
  * - #22960: `/prewalk restart` autocompleting model roles instead of file paths
+ * - #22975: `/session info` omitting `Title: undefined` for unnamed sessions in RPC/ACP/subagent views
  * - #23117: Kitty keyboard flags left active on exit in iTerm2 (`CSI = 0;1 u` reset when initial=0)
  * - #23128: `agents`/`claude` project walk canonicalizes symlinked `$HOME`
  * - #23340: Bounded `pendingShell` and `btwAside` terminal dock previews preserve live transcript rows
@@ -34,6 +35,7 @@ import { McpProtocolHandler } from "../../src/internal-urls/mcp-protocol";
 import { MCPManager } from "../../src/mcp";
 import { MCPCommandController } from "../../src/modes/controllers/mcp-command-controller";
 import { buildPrewalkArgumentCompletions } from "../../src/slash-commands/builtin-completions";
+import { BUILTIN_SESSION_SLASH_COMMANDS } from "../../src/slash-commands/builtin-session";
 import { GrepTool } from "../../src/tools/grep";
 import { Dock } from "../../src/ui/shell/dock";
 import "../../src/ui/styles/dock/preview";
@@ -458,5 +460,37 @@ describe("upstream bug regressions fixed in frosty.omp", () => {
 		} finally {
 			MCPManager.setInstance(prevGlobal as any);
 		}
+	});
+
+	it("#22975: /session info omits Title row when session is unnamed and includes it when named", async () => {
+		const spec = BUILTIN_SESSION_SLASH_COMMANDS.find(cmd => cmd.name === "session");
+		expect(spec).toBeDefined();
+		const outputs: string[] = [];
+		const makeRuntime = (sessionName: string | undefined) =>
+			({
+				cwd: "/tmp/work",
+				session: {
+					sessionId: "sess-1",
+					sessionName,
+					isUltrafastModeEnabled: () => false,
+					isFastModeEnabled: () => false,
+					isSlowModeEnabled: () => false,
+					getAnthropicSlowModeLabel: () => undefined,
+					getEvalPreludes: () => [],
+					settings: Settings.isolated({}),
+				},
+				sessionManager: {},
+				output: async (text: string) => {
+					outputs.push(text);
+				},
+			}) as any;
+
+		await spec!.handle!({ name: "session", args: "info", raw: "/session info" } as any, makeRuntime(undefined));
+		expect(outputs[0]).toContain("Session: sess-1");
+		expect(outputs[0]).not.toContain("Title:");
+		expect(outputs[0]).not.toContain("undefined");
+
+		await spec!.handle!({ name: "session", args: "info", raw: "/session info" } as any, makeRuntime("Release notes"));
+		expect(outputs[1]).toContain("Title: Release notes");
 	});
 });
