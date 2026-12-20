@@ -59,4 +59,23 @@ describe("RPC bash context exclusion", () => {
 			"RPC runtime does not support bash context exclusion",
 		);
 	}, 30_000);
+
+	test("saves a complete recovery artifact when RPC bash output overflows inline limits (#23205)", async () => {
+		await client.start();
+		const inlineRes = await client.bash("awk 'BEGIN {for(i=1;i<=512;i++) printf \"ROW%04d %091d\\n\",i,0}'");
+		expect(inlineRes.exitCode).toBe(0);
+		expect(inlineRes.truncated).toBe(false);
+		expect(inlineRes.totalBytes).toBe(51_200);
+		expect(inlineRes.artifactId).toBeUndefined();
+
+		const overflowRes = await client.bash("awk 'BEGIN {for(i=1;i<=600;i++) printf \"ROW%04d %091d\\n\",i,0}'");
+		expect(overflowRes.exitCode).toBe(0);
+		expect(overflowRes.truncated).toBe(true);
+		expect(overflowRes.totalBytes).toBe(60_000);
+		expect(overflowRes.artifactId).toBeDefined();
+
+		const messages = await client.getMessages();
+		const lastExec = messages.filter(message => message.role === "bashExecution").at(-1);
+		expect(lastExec?.meta?.truncation?.artifactId).toBe(overflowRes.artifactId);
+	}, 30_000);
 });

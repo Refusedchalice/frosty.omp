@@ -140,6 +140,7 @@ export class BashRunner {
 					isSessionCurrent: () => this.#host.sessionManager.getSessionId() === target.sessionId,
 					cwd,
 					timeout: clampTimeout("bash", undefined, cfgToolsMaxTimeout.get(this.#host.settings)) * 1000,
+					allocateArtifact: () => this.#allocateOutputArtifact(target),
 					onMinimizedSave: originalText => this.#saveOriginalArtifact(target, originalText),
 					env: {
 						...shellEnv,
@@ -299,6 +300,16 @@ export class BashRunner {
 			void transition.detachedManager.close().catch(error => {
 				logger.warn("Failed to close detached bash session writer", { error: String(error) });
 			});
+		}
+	}
+
+	async #allocateOutputArtifact(target: BashSessionTarget): Promise<{ id?: string; path?: string }> {
+		try {
+			const destination = target.destination ?? (await target.pending);
+			if (!destination) return {};
+			return await destination.manager.allocateArtifactPath();
+		} catch {
+			return {};
 		}
 	}
 
