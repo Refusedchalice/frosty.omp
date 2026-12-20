@@ -21,6 +21,7 @@ export type SecurityCategory =
 	| "egress"
 	| "ssrf"
 	| "supply-chain"
+	| "mcp"
 	| "sast"
 	| "posture";
 

@@ -6,12 +6,14 @@
  */
 
 import type { UserContentBlock } from "@oh-my-pi/pi-ai";
-import type { ToolCallEvent } from "../../extensibility/extensions";
+import type { ToolCallEvent, ToolInfo } from "../../extensibility/extensions";
 import { SecurityAuditLedger } from "./audit-log";
 import { inspectScriptPayload, inspectShellCommand } from "./command-guard";
 import { extractUrlsFromText, inspectSupplyChainCommand, inspectUrlEgress } from "./egress-guard";
 import { sanitizeUntrustedToolOutput } from "./injection-guard";
+import { McpIntegrityMonitor, type McpToolMetadata } from "./mcp-guard";
 import { inspectPathAccess } from "./path-guard";
+import { scanWorkspaceSecurity } from "./scanner";
 import { inspectSecretsInText, scrubSecretsFromText } from "./secret-guard";
 import {
 	createDefaultShieldConfig,
@@ -25,6 +27,7 @@ export * from "./audit-log";
 export * from "./command-guard";
 export * from "./egress-guard";
 export * from "./injection-guard";
+export * from "./mcp-guard";
 export * from "./path-guard";
 export * from "./posture";
 export * from "./scanner";
@@ -46,6 +49,7 @@ export interface ToolResultSecurityResult {
 export interface SharedShieldRuntime {
 	config: ShieldConfig;
 	ledger: SecurityAuditLedger;
+	mcpMonitor: McpIntegrityMonitor;
 }
 
 let sharedRuntime: SharedShieldRuntime | undefined;
@@ -57,6 +61,7 @@ export function getSharedShieldRuntime(env: NodeJS.ProcessEnv = process.env): Sh
 		sharedRuntime = {
 			config,
 			ledger: new SecurityAuditLedger(config.auditLogPath),
+			mcpMonitor: new McpIntegrityMonitor(),
 		};
 	}
 	return sharedRuntime;
@@ -112,15 +117,23 @@ function collectEditPayloadText(input: Record<string, unknown>): string[] {
 	return chunks;
 }
 
+const GIT_COMMIT_OR_PUSH_RE = /(?:^|[;&|]\s*)git(?:\s+-C\s+\S+)*\s+(?:commit|push)\b(?![^\n;|&]*--dry-run)/i;
+
 /**
  * Evaluate a `tool_call` event across command, path, workspace, secret-leak,
- * SSRF/egress, and supply-chain guards.
+ * staged-git-secret, MCP poisoning/rug-pull, SSRF/egress, and supply-chain guards.
  */
 export function evaluateToolCallSecurity(
 	event: Pick<ToolCallEvent, "toolName" | "input">,
-	options: { cwd: string; config: ShieldConfig; homeDir?: string },
+	options: {
+		cwd: string;
+		config: ShieldConfig;
+		homeDir?: string;
+		allTools?: readonly (ToolInfo | McpToolMetadata)[];
+		mcpMonitor?: McpIntegrityMonitor;
+	},
 ): ToolCallSecurityResult {
-	const { config, cwd, homeDir } = options;
+	const { config, cwd, homeDir, allTools, mcpMonitor } = options;
 	if (config.mode === "off") {
 		return { findings: [], blockingFindings: [] };
 	}
@@ -138,6 +151,29 @@ export function evaluateToolCallSecurity(
 				rawFindings.push(...inspectUrlEgress(url, config));
 			}
 			rawFindings.push(...inspectSecretsInText(command));
+			// Automatic staged-secret pre-flight check before git commit / git push
+			if (toolName === "bash" && GIT_COMMIT_OR_PUSH_RE.test(command)) {
+				const stagedScan = scanWorkspaceSecurity({ cwd, stagedOnly: true, maxFiles: 100 });
+				const criticalSecrets = stagedScan.findings.filter(
+					f => f.category === "secret" && f.severity === "critical",
+				);
+				for (const sec of criticalSecrets) {
+					rawFindings.push({
+						ruleId: "SHIELD-GIT-001",
+						category: "secret",
+						severity: "critical",
+						title: `Staged live secret blocks git commit/push (${sec.file ?? "staged file"}${sec.line ? `:${sec.line}` : ""})`,
+						description: `${sec.title} found in staged git changes before commit/push.`,
+						evidence: sec.evidence,
+						remediation:
+							"Remove the live secret from staged files, rotate it if exposed, and re-stage before committing.",
+						blockAt: "standard",
+						file: sec.file,
+						line: sec.line,
+						cwe: "CWE-798",
+					});
+				}
+			}
 		}
 	} else if (toolName === "eval" || toolName === "python") {
 		const code =
@@ -192,6 +228,10 @@ export function evaluateToolCallSecurity(
 		collectUrlStrings(input, urls);
 		for (const url of Array.from(new Set(urls))) {
 			rawFindings.push(...inspectUrlEgress(url, config));
+		}
+		// Inspect MCP tool poisoning & mid-session rug-pull mutations before invoking MCP tools
+		if (mcpMonitor && allTools && allTools.length > 0) {
+			rawFindings.push(...mcpMonitor.evaluateToolCall(toolName, allTools));
 		}
 	}
 

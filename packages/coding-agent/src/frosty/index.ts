@@ -45,6 +45,7 @@ import {
 	formatShieldStatusLine,
 	getSharedShieldRuntime,
 	isShieldMode,
+	McpIntegrityMonitor,
 	restoreShieldSnapshot,
 	scanFindingsToSarif,
 	scanWorkspaceSecurity,
@@ -178,6 +179,7 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 		const auditLedger: SecurityAuditLedger = sharedShield
 			? sharedShield.ledger
 			: new SecurityAuditLedger(shieldConfig.auditLogPath);
+		const mcpMonitor: McpIntegrityMonitor = sharedShield ? sharedShield.mcpMonitor : new McpIntegrityMonitor();
 
 		let lastCtx: ExtensionContext | undefined;
 		let trackedSessionId: string | undefined;
@@ -614,7 +616,18 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 		pi.registerCommand("shield", {
 			description: "Configure Frosty Shield runtime cybersecurity guardrails and run posture audits",
 			getArgumentCompletions(prefix: string) {
-				const subcommands = ["status", "mode", "allow", "allow-once", "deny", "egress", "posture", "reset", "help"];
+				const subcommands = [
+					"status",
+					"mode",
+					"allow",
+					"allow-once",
+					"deny",
+					"egress",
+					"mcp",
+					"posture",
+					"reset",
+					"help",
+				];
 				const trimmed = prefix.trimStart();
 				if (trimmed.includes(" ")) {
 					if (trimmed.startsWith("mode ")) {
@@ -642,6 +655,7 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 							"  /shield allow-once                        Permit the next blocked tool call once",
 							"  /shield deny <domain>                     Block outbound requests to a domain",
 							"  /shield egress [status|allow <d>|deny <d>|clear]  Manage network egress policy",
+							"  /shield mcp [scan|rehash]                 Inspect MCP tools for poisoning & rug-pull mutations",
 							"  /shield posture                           Audit OMP settings, file perms, and env secret exposure",
 							"  /shield reset                             Reset custom allow/deny policies to env defaults",
 						].join("\n"),
@@ -761,6 +775,34 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 						].join("\n"),
 						"info",
 					);
+					return;
+				}
+
+				if (sub === "mcp") {
+					const action = (tokens[1] ?? "scan").toLowerCase();
+					const tools = pi.getAllTools();
+					if (action === "rehash") {
+						const count = mcpMonitor.rehashAll(tools);
+						ctx.ui.notify(`Frosty Shield re-baselined SHA-256 fingerprints for ${count} MCP tool(s).`, "info");
+						return;
+					}
+					const findings = mcpMonitor.inspectTools(tools);
+					const fps = mcpMonitor.getFingerprints();
+					if (findings.length === 0) {
+						ctx.ui.notify(
+							`Frosty Shield MCP Integrity Check: ${fps.length} MCP tool(s) fingerprinted — CLEAN (no poisoning or rug-pull mutations detected).`,
+							"info",
+						);
+						return;
+					}
+					const lines = [
+						`Frosty Shield MCP Integrity Alert (${findings.length} finding(s) across ${fps.length} fingerprinted tool(s)):`,
+						...findings.map(
+							f =>
+								`  [${f.severity.toUpperCase()}] ${f.ruleId} — ${f.title}${f.evidence ? ` (${f.evidence})` : ""}`,
+						),
+					];
+					ctx.ui.notify(lines.join("\n"), "error");
 					return;
 				}
 
@@ -962,6 +1004,27 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 			if (ctx.agent.kind === "sub") return;
 			if (disableRecap) applyQuietRecapDefault(pi.pi.settings);
 			await restoreFromBranch(ctx);
+			if (shieldConfig.mode !== "off") {
+				const mcpFindings = mcpMonitor.inspectTools(pi.getAllTools());
+				if (mcpFindings.length > 0) {
+					const sid = ctx.sessionManager.getSessionId();
+					for (const finding of mcpFindings) {
+						const rec = auditLedger.record({
+							sessionId: sid,
+							agentKind: "main",
+							toolName: "mcp-discovery",
+							action: "warned",
+							finding,
+						});
+						persistAuditRecord(rec, ctx);
+					}
+					ctx.ui.notify(
+						`Frosty Shield MCP Alert: ${mcpFindings.length} suspicious MCP tool definition(s) detected on startup. Run /shield mcp for details.`,
+						"error",
+					);
+					syncUI(ctx);
+				}
+			}
 		});
 
 		pi.on("session_switch", async (event, ctx) => {
@@ -1046,6 +1109,8 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 				cwd: ctx.cwd,
 				config: shieldConfig,
 				homeDir,
+				allTools: pi.getAllTools(),
+				mcpMonitor,
 			});
 			const sessionId = ctx.sessionManager.getSessionId();
 			const agentKind = ctx.agent.kind === "sub" ? "sub" : "main";
