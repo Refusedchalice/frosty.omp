@@ -6,6 +6,7 @@ import {
 	isSqliteCorruptionError,
 	openSqliteDatabase,
 	openSqliteDatabaseSync,
+	openSqliteReader,
 	readSalvageableRows,
 	SALVAGE_MAX_IMAGE_BYTES,
 } from "../src/sqlite";
@@ -500,5 +501,67 @@ describe("readSalvageableRows", () => {
 		expect(ids).toEqual(expect.arrayContaining(range(17, 24)));
 		expect(ids.filter(id => id <= 4 || (id >= 13 && id <= 16))).toEqual([]);
 		expect(new Set(ids).size).toBe(ids.length);
+	});
+});
+
+describe("openSqliteReader standalone WAL preservation (#22807)", () => {
+	test("reads a valid standalone DB+WAL without modifying the DB, deleting the WAL, or leaving -shm", async () => {
+		await using dir = await TempDir.create("omp-sqlite-wal-valid-");
+		const seedPath = dir.join("seed.db");
+		const seed = new Database(seedPath);
+		seed.run("PRAGMA journal_mode = WAL");
+		seed.run("CREATE TABLE t (x INTEGER)");
+		seed.run("INSERT INTO t VALUES (1)");
+		seed.run("PRAGMA wal_checkpoint(TRUNCATE)");
+		seed.run("INSERT INTO t VALUES (2)");
+		const baseBytes = fs.readFileSync(seedPath);
+		const walBytes = fs.readFileSync(`${seedPath}-wal`);
+		seed.close();
+
+		const dbPath = dir.join("valid.db");
+		const walPath = `${dbPath}-wal`;
+		const shmPath = `${dbPath}-shm`;
+		fs.writeFileSync(dbPath, baseBytes);
+		fs.writeFileSync(walPath, walBytes);
+
+		const reader = openSqliteReader(dbPath);
+		const rows = reader.query<{ x: number }, []>("SELECT x FROM t ORDER BY x").all();
+		reader.close();
+
+		expect(rows).toEqual([{ x: 1 }, { x: 2 }]);
+		expect(fs.readFileSync(dbPath)).toEqual(baseBytes);
+		expect(fs.existsSync(walPath)).toBe(true);
+		expect(fs.readFileSync(walPath)).toEqual(walBytes);
+		expect(fs.existsSync(shmPath)).toBe(false);
+	});
+
+	test("preserves an altered standalone WAL awaiting recovery byte-for-byte", async () => {
+		await using dir = await TempDir.create("omp-sqlite-wal-altered-");
+		const seedPath = dir.join("seed.db");
+		const seed = new Database(seedPath);
+		seed.run("PRAGMA journal_mode = WAL");
+		seed.run("CREATE TABLE t (x INTEGER)");
+		seed.run("INSERT INTO t VALUES (1)");
+		seed.run("PRAGMA wal_checkpoint(TRUNCATE)");
+		seed.run("INSERT INTO t VALUES (2)");
+		const baseBytes = fs.readFileSync(seedPath);
+		const alteredWal = Buffer.from(fs.readFileSync(`${seedPath}-wal`).map(byte => byte ^ 0x55));
+		seed.close();
+
+		const dbPath = dir.join("altered.db");
+		const walPath = `${dbPath}-wal`;
+		const shmPath = `${dbPath}-shm`;
+		fs.writeFileSync(dbPath, baseBytes);
+		fs.writeFileSync(walPath, alteredWal);
+
+		using reader = openSqliteReader(dbPath);
+		const rows = reader.query<{ x: number }, []>("SELECT x FROM t ORDER BY x").all();
+		expect(rows).toEqual([{ x: 1 }]);
+		reader.close();
+
+		expect(fs.readFileSync(dbPath)).toEqual(baseBytes);
+		expect(fs.existsSync(walPath)).toBe(true);
+		expect(fs.readFileSync(walPath)).toEqual(alteredWal);
+		expect(fs.existsSync(shmPath)).toBe(false);
 	});
 });

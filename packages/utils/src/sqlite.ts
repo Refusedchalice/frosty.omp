@@ -452,27 +452,43 @@ export interface SqliteReaderOptions {
 
 /**
  * Open an existing database to read it, including another program's live store. Read-only while its
- * WAL sidecars exist. A WAL-mode file whose last writer closed it has no `-wal`/`-shm`, and Apple's
- * system SQLite (Bun's on macOS) cannot rebuild the WAL index on a read-only handle
- * (`SQLITE_CANTOPEN`), so such a file opens read-write, never created, letting SQLite recreate the
- * sidecars; on macOS they stay after close. Binding is strict (named parameters without their
- * prefix). Run statements via `db.query()`: an unfinalized `db.prepare()` statement keeps the file
- * open (Windows then refuses to delete it).
+ * WAL sidecars exist. When a WAL-mode database has a standalone `-wal` without `-shm`, opening it
+ * read-write in place would checkpoint into the main file and delete `-wal` on close (#22807), so
+ * it opens a private scratch copy instead and removes that copy on close/dispose. A WAL-mode file
+ * whose last writer closed it cleanly has neither `-wal` nor `-shm`, and Apple's system SQLite
+ * (Bun's on macOS) cannot rebuild the WAL index on a read-only handle (`SQLITE_CANTOPEN`), so such
+ * a file opens read-write (falling back to a private scratch copy if read-only). Binding is strict
+ * (named parameters without their prefix). Run statements via `db.query()`: an unfinalized
+ * `db.prepare()` statement keeps the file open (Windows then refuses to delete it).
  */
 export function openSqliteReader(filePath: string, { queryOnly = true }: SqliteReaderOptions = {}): Database {
+	const sidecars = inspectWalSidecars(filePath);
+	if (sidecars === "standalone-wal") return openPrivateWalCopyReader(filePath, queryOnly);
 	const openReadWrite = () =>
 		configureSqliteReader(new Database(filePath, { readwrite: true, create: false, strict: true }), queryOnly);
-	if (walSidecarsMissing(filePath)) return openReadWrite();
+	if (sidecars === "missing-both") {
+		try {
+			return openReadWrite();
+		} catch (error) {
+			if (isSqliteReadOnlyError(error) || isSqliteCantOpenError(error)) {
+				return openPrivateWalCopyReader(filePath, queryOnly);
+			}
+			throw error;
+		}
+	}
 	try {
 		return configureSqliteReader(new Database(filePath, { readonly: true, strict: true }), queryOnly);
 	} catch (error) {
 		if (!isSqliteCantOpenError(error)) throw error;
 	}
+	if (fs.existsSync(`${filePath}-wal`) && !fs.existsSync(`${filePath}-shm`)) {
+		return openPrivateWalCopyReader(filePath, queryOnly);
+	}
 	return openReadWrite();
 }
 
-/** True for a WAL-mode database (file format bytes 18-19) missing either sidecar. */
-function walSidecarsMissing(filePath: string): boolean {
+/** Sidecar state for a WAL-mode database (file format bytes 18-19). */
+function inspectWalSidecars(filePath: string): "none" | "standalone-wal" | "missing-both" {
 	const formatVersions = new Uint8Array(2);
 	const fd = fs.openSync(filePath, "r");
 	try {
@@ -480,8 +496,54 @@ function walSidecarsMissing(filePath: string): boolean {
 	} finally {
 		fs.closeSync(fd);
 	}
-	if (formatVersions[0] !== 2 && formatVersions[1] !== 2) return false;
-	return !fs.existsSync(`${filePath}-wal`) || !fs.existsSync(`${filePath}-shm`);
+	if (formatVersions[0] !== 2 && formatVersions[1] !== 2) return "none";
+	const hasWal = fs.existsSync(`${filePath}-wal`);
+	const hasShm = fs.existsSync(`${filePath}-shm`);
+	if (hasWal && !hasShm) return "standalone-wal";
+	if (!hasWal && !hasShm) return "missing-both";
+	return "none";
+}
+
+/** Opens a private scratch copy of `filePath` (and any `-wal`) so reading never mutates or deletes originals. */
+function openPrivateWalCopyReader(filePath: string, queryOnly: boolean): Database {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "omp-sqlite-read-"));
+	let cleaned = false;
+	const cleanupDir = (): void => {
+		if (cleaned) return;
+		cleaned = true;
+		try {
+			fs.rmSync(dir, { recursive: true, force: true });
+		} catch {}
+	};
+	try {
+		const copyPath = path.join(dir, "store.db");
+		fs.copyFileSync(filePath, copyPath);
+		fs.chmodSync(copyPath, 0o600);
+		try {
+			fs.copyFileSync(`${filePath}-wal`, `${copyPath}-wal`);
+			fs.chmodSync(`${copyPath}-wal`, 0o600);
+		} catch (error) {
+			if (!isEnoent(error)) throw error;
+		}
+		const db = configureSqliteReader(
+			new Database(copyPath, { readwrite: true, create: false, strict: true }),
+			queryOnly,
+		);
+		const originalClose = db.close.bind(db);
+		const closeAndCleanup = (throwOnError?: boolean): void => {
+			try {
+				originalClose(throwOnError);
+			} finally {
+				cleanupDir();
+			}
+		};
+		Object.defineProperty(db, "close", { value: closeAndCleanup, configurable: true });
+		Object.defineProperty(db, Symbol.dispose, { value: () => closeAndCleanup(), configurable: true });
+		return db;
+	} catch (error) {
+		cleanupDir();
+		throw error;
+	}
 }
 
 function configureSqliteReader(db: Database, queryOnly: boolean): Database {
