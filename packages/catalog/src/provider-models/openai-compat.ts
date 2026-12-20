@@ -3999,17 +3999,32 @@ function classifyLiteLLMApiRoute(entry: LiteLLMRichModelEntry | undefined, id: s
 	return isLikelyOpenAIResponsesModelId(modelId) ? "openai" : "unknown";
 }
 
+/** LiteLLM `mode` values that map onto single-purpose runner APIs rather than chat transports. */
+const LITELLM_RUNNER_MODE_APIS: Readonly<Record<string, Api>> = {
+	decisions: "openai-decisions",
+	audio_speech: "openai-speech",
+	audio_transcription: "openai-transcriptions",
+	image_generation: "openai-images",
+	embedding: "openai-embeddings",
+	rerank: "openrouter-rerank",
+	video_generation: "openrouter-video",
+};
+
 /**
- * Transport for a LiteLLM model group: `mode: "decisions"` answers only on the
- * proxy's `/v1/decisions` route, OpenAI-backed groups use Responses, and every
- * other group uses `fallbackApi`.
+ * Transport for a LiteLLM model group: runner-capable modes map onto their
+ * dedicated runner APIs (keeping them out of the chat roster via `kind`),
+ * OpenAI-backed chat groups use Responses, and every other group uses `fallbackApi`.
  */
 export function resolveLiteLLMApi(
 	entry: Record<string, unknown> | undefined,
 	id: string,
 	fallbackApi: Api = "openai-completions",
 ): Api {
-	if (entry && getLiteLLMMetadataValue(entry, "mode") === "decisions") return "openai-decisions";
+	const mode = entry ? getLiteLLMMetadataValue(entry, "mode") : undefined;
+	if (typeof mode === "string") {
+		const runnerApi = LITELLM_RUNNER_MODE_APIS[mode];
+		if (runnerApi) return runnerApi;
+	}
 	return classifyLiteLLMApiRoute(entry, id) === "openai" ? "openai-responses" : fallbackApi;
 }
 

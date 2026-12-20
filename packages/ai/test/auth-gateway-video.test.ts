@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { decodeGatewayJobId, encodeGatewayJobId } from "@oh-my-pi/pi-ai/providers/video-server";
+import { pollOpenRouterVideo, submitOpenRouterVideo } from "@oh-my-pi/pi-ai/video/openrouter-video";
 import { buildModel } from "@oh-my-pi/pi-catalog/build";
 import type { Api, Model, ModelSpec } from "@oh-my-pi/pi-catalog/types";
 import { type Gateway, startGateway, type UpstreamCall } from "./helpers/tai7";
@@ -150,5 +151,32 @@ describe("auth-gateway asynchronous video generation", () => {
 			error: { message: expect.stringContaining("does not support video") },
 		});
 		expect(harness.calls).toHaveLength(0);
+	});
+
+	it("accepts OpenAI/LiteLLM video job payloads with error: null and structured error objects (#22688)", async () => {
+		const litellmVideo = videoModel("sora-2", "openrouter-video", "video");
+		const submitted = await submitOpenRouterVideo(
+			litellmVideo,
+			{ prompt: "Ocean waves" },
+			{
+				apiKey: "test-key",
+				fetch: async () => Response.json({ id: "vid_123", status: "queued", error: null }, { status: 200 }),
+			},
+		);
+		expect(submitted).toEqual({ id: "vid_123", status: "queued" });
+
+		const failed = await pollOpenRouterVideo(litellmVideo, "vid_123", {
+			apiKey: "test-key",
+			fetch: async () =>
+				Response.json(
+					{
+						id: "vid_123",
+						status: "failed",
+						error: { code: "invalid_prompt", message: "Prompt rejected by safety filter" },
+					},
+					{ status: 200 },
+				),
+		});
+		expect(failed).toEqual({ id: "vid_123", status: "failed", error: "Prompt rejected by safety filter" });
 	});
 });

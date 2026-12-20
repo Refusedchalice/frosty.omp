@@ -2842,6 +2842,22 @@ describe("ModelRegistry runtime discovery", () => {
 			await registry.refresh();
 
 			expect(providerIds(registry, "litellm-test")).toEqual(kept.map(([id]) => id).sort());
+
+			// Runner-capable LiteLLM modes stay out of the chat roster while remaining
+			// discoverable under their respective runner kinds (#22688).
+			for (const [id, expectedApi, expectedKind] of [
+				["drop-audio_speech", "openai-speech", "tts"],
+				["drop-audio_transcription", "openai-transcriptions", "stt"],
+				["drop-embedding", "openai-embeddings", "embedding"],
+				["drop-image_generation", "openai-images", "image"],
+				["drop-rerank", "openrouter-rerank", "rerank"],
+				["drop-video_generation", "openrouter-video", "video"],
+			] as const) {
+				expect(registry.find("litellm-test", id)).toMatchObject({ api: expectedApi, kind: expectedKind });
+			}
+			for (const excluded of ["batch", "guardrail", "image_edit", "moderation", "ocr", "search", "vector_store"]) {
+				expect(registry.find("litellm-test", `drop-${excluded}`)).toBeUndefined();
+			}
 		},
 	);
 

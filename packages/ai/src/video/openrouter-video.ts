@@ -31,9 +31,20 @@ const videoJobSchema = type({
 	"polling_url?": "string",
 	"generation_id?": "string",
 	"unsigned_urls?": "string[]",
-	"error?": "string",
+	// OpenAI-spec / LiteLLM video job payloads return `error: null` on active/completed
+	// jobs and structured `{ code?, message? }` objects on failures.
+	"error?": "string | object | null",
 	"usage?": "object",
 });
+
+function decodeJobError(raw: string | object | null | undefined): string | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	if (typeof raw === "string") return raw.length > 0 ? raw : undefined;
+	const record = raw as Record<string, unknown>;
+	if (typeof record.message === "string" && record.message.trim().length > 0) return record.message.trim();
+	if (typeof record.code === "string" && record.code.trim().length > 0) return record.code.trim();
+	return JSON.stringify(raw);
+}
 
 function videoBaseUrl(model: Model<Api>): string {
 	return model.baseUrl.replace(/\/+$/, "");
@@ -116,13 +127,14 @@ async function decodeJob(response: Response, model: Model<Api>): Promise<VideoJo
 		);
 	}
 	const usage = decodeUsage(parsed.usage);
+	const error = decodeJobError(parsed.error);
 	return {
 		id: parsed.id,
 		status: parsed.status,
 		...(parsed.polling_url !== undefined && { pollingUrl: parsed.polling_url }),
 		...(parsed.generation_id !== undefined && { generationId: parsed.generation_id }),
 		...(parsed.unsigned_urls !== undefined && { contentUrls: parsed.unsigned_urls }),
-		...(parsed.error !== undefined && { error: parsed.error }),
+		...(error !== undefined && { error }),
 		...(usage !== undefined && { usage }),
 	};
 }

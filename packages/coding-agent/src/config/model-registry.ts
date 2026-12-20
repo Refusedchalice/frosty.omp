@@ -3798,10 +3798,11 @@ export class ModelRegistry {
 			// not the path that answered, so rich rosters refetch once as well.
 			// rich-v7 invalidates incomplete /v2/model/info rosters cached before
 			// pagination. rich-v6 moved decisions-mode groups to the Decisions
-			// runner; rich-v5 filtered known non-conversational modes. Bump this
-			// namespace alongside the catalog package's `litellm:rich-vN` when
-			// discovery behavior changes.
-			return `${providerConfig.provider}:litellm-rich-v11`;
+			// runner; rich-v5 filtered known non-conversational modes; rich-v12
+			// classifies all runner-capable modes onto their runner APIs (#22688).
+			// Bump this namespace alongside the catalog package's `litellm:scoped-vN`
+			// when discovery behavior changes.
+			return `${providerConfig.provider}:litellm-rich-v12`;
 		}
 		return providerConfig.provider;
 	}

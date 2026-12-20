@@ -297,8 +297,11 @@ export function resolveModelCacheProviderId(providerId: string, options: ModelCa
 			// `supports_function_calling: false` as `supportsTools: false` (#21061).
 			// scoped-v4: rich rows that borrowed another provider's reasoning-effort
 			// pin from a bundled or models.dev reference.
+			// scoped-v5: runner-capable LiteLLM modes (audio_speech, audio_transcription,
+			// image_generation, embedding, rerank, video_generation) classified onto
+			// runner APIs instead of excluded (#22688).
 			const scope = `${options.apiKey ?? ""}\u0000${baseUrl}`;
-			return `litellm:scoped-v4:${Bun.hash(scope).toString(36)}`;
+			return `litellm:scoped-v5:${Bun.hash(scope).toString(36)}`;
 		}
 		case "gmi-cloud":
 		case "siliconflow":
