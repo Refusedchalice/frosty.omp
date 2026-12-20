@@ -1831,6 +1831,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#admittedSubmissionsSettled: PromiseWithResolvers<void> | undefined;
 	/** Steers accepted but still being prepared (mentions, images) before they reach the agent queue. */
 	readonly #preparingSteers = new Set<Promise<void>>();
+	/** Custom messages whose caller explicitly opted into silent terminal completion (`acceptTerminalEmptyStop`) (#22876). */
+	readonly #silentStopMessages = new WeakSet<AgentMessage>();
 	#promptGeneration = 0;
 	// abort() can finish in a message_end listener before queued settle work runs.
 	#activeAgentPromptGeneration = this.#promptGeneration;
@@ -3089,6 +3091,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			promptGeneration: () => this.#promptGeneration,
 			promptSequence: () => this.#promptSequence,
 			unexpectedStopAbortSignal: () => this.#postPromptTasksAbortController.signal,
+			silentStopPolicyForTurn: message => this.#silentStopPolicyForTurn(message),
 			sessionId: () => this.sessionId,
 			emitSessionEvent: (event, options) => this.#emitSessionEvent(event, options),
 			scheduleAgentContinue: options => this.#scheduleAgentContinue(options),
@@ -7068,7 +7071,18 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				return { status: "skipped", reason: "session-unavailable" };
 			}
 			for (;;) {
+				const continueSteering = queuedOnly ? this.agent.peekSteeringQueue() : [];
+				const continueBatch = !queuedOnly
+					? []
+					: continueSteering.length > 0
+						? continueSteering
+						: this.agent.peekFollowUpQueue();
+				const acceptSilentBatch =
+					queuedOnly &&
+					continueBatch.length > 0 &&
+					continueBatch.every(message => this.#silentStopMessages.has(message));
 				try {
+					if (queuedOnly) this.#recovery.setAcceptTerminalEmptyStop(acceptSilentBatch);
 					if (!this.agent.state.isStreaming) onStart?.();
 					await this.agent.continue(signal, request.options);
 					return { status: "completed" };
@@ -7093,6 +7107,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					if (request.options.shouldContinue && !request.options.shouldContinue()) {
 						return { status: "skipped", reason: "should-continue-false" };
 					}
+				} finally {
+					if (queuedOnly) this.#recovery.setAcceptTerminalEmptyStop(false);
 				}
 			}
 		} catch (error) {
@@ -13605,10 +13621,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 		const prependMessages = queuedMessages.slice(0, -1);
 		const textContent = this.#getCustomMessageTextContent(message);
+		const acceptTerminalEmptyStop =
+			queuedMessages.length > 0 && queuedMessages.every(queued => this.#silentStopMessages.has(queued));
 		try {
 			await this.#promptWithMessage(message, textContent, {
 				prependMessages,
 				skipPostPromptRecoveryWait: true,
+				acceptTerminalEmptyStop,
 			});
 		} catch (error) {
 			this.#pendingNextTurnMessages = [...queuedMessages, ...this.#pendingNextTurnMessages];
@@ -13840,6 +13859,33 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return this.#admitSubmission(() => this.#sendCustomMessage(message, options));
 	}
 
+	/**
+	 * Determines whether `assistantMessage` is allowed to complete silently (empty or signed
+	 * thinking-only stop) based on the triggering inputs since the previous assistant message (#22876).
+	 */
+	#silentStopPolicyForTurn(assistantMessage: AssistantMessage): "allow" | "disallow" | "inherit" {
+		const messages = this.agent.state.messages;
+		const end = messages.lastIndexOf(assistantMessage);
+		const stopIndex = end >= 0 ? end : messages.length;
+		let sawSilentInput = false;
+		let sawOtherInput = false;
+		for (let i = stopIndex - 1; i >= 0; i--) {
+			const entry = messages[i]!;
+			if (entry.role === "assistant") break;
+			if ("excludeFromContext" in entry && entry.excludeFromContext === true) continue;
+			if (this.#silentStopMessages.has(entry)) {
+				sawSilentInput = true;
+				continue;
+			}
+			if (entry.role === "user" || entry.role === "custom" || entry.role === "bashExecution") {
+				return "disallow";
+			}
+			sawOtherInput = true;
+		}
+		if (sawSilentInput && !sawOtherInput) return "allow";
+		return "inherit";
+	}
+
 	/** Append a custom message to the agent context and persist it as a session entry. */
 	#appendCustomMessage<T>(message: CustomMessage<T>): void {
 		this.agent.appendMessage(message);
@@ -13942,6 +13988,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		};
 		if (this.activeVoiceCall) markDuringLiveCall(appMessage);
 		const normalizedAppMessage = await this.#normalizeAgentMessageImages(appMessage);
+		if (options?.acceptTerminalEmptyStop === true) {
+			this.#silentStopMessages.add(normalizedAppMessage);
+		}
 		if (normalizedAppMessage.excludeFromContext) {
 			// The model never sees this row, so it must not start or extend a turn: a steer or aside would
 			// buy a provider call on unchanged context. Mid-run (prompt setup included) it is queued like
@@ -14044,7 +14093,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				this.#queueHiddenNextTurnMessage(normalizedAppMessage, false);
 				return false;
 			}
-			outcome.sessionClaimed = await this.#promptAgentInitiatedMessage(normalizedAppMessage);
+			outcome.sessionClaimed = await this.#promptAgentInitiatedMessage(normalizedAppMessage, {
+				acceptTerminalEmptyStop: options.acceptTerminalEmptyStop === true,
+			});
 			return outcome.sessionClaimed;
 		}
 

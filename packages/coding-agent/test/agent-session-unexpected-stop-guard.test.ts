@@ -341,4 +341,146 @@ describe("AgentSession unexpected stop guard", () => {
 		expect(mock.calls).toHaveLength(1);
 		expect(reminderCount(session)).toBe(0);
 	}, 30000);
+
+	describe("silent notification-only extension wakes (#22876)", () => {
+		const emptyStopReminderCount = (session: AgentSession) =>
+			session.agent.state.messages.filter(
+				message =>
+					message.role === "developer" &&
+					JSON.stringify(message.content).includes("Stopped without actionable output"),
+			).length;
+
+		it("allows idle followUp notification wake with acceptTerminalEmptyStop to complete silently on empty stop", async () => {
+			const { session, mock } = createHarness([{ content: [], stopReason: "stop" }], "mechanical");
+			const endedTurns: number[] = [];
+			session.subscribe(event => {
+				if (event.type === "agent_end") endedTurns.push(event.messages.length);
+			});
+
+			const started = await session.sendCustomMessage(
+				{
+					customType: "example.notification",
+					content: "Informational update only; no action required.",
+					display: true,
+				},
+				{ deliverAs: "followUp", triggerTurn: true, acceptTerminalEmptyStop: true },
+			);
+			await session.waitForIdle();
+
+			expect(started).toBe(true);
+			expect(mock.calls).toHaveLength(1);
+			expect(emptyStopReminderCount(session)).toBe(0);
+			expect(reminderCount(session)).toBe(0);
+			expect(endedTurns).toHaveLength(1);
+			// Displayed notification card stays preserved in session history.
+			expect(
+				session.sessionManager
+					.getBranch()
+					.some(entry => entry.type === "custom_message" && entry.customType === "example.notification"),
+			).toBe(true);
+		});
+
+		it("allows idle followUp notification wake with acceptTerminalEmptyStop to complete silently on signed thinking-only stop", async () => {
+			const { session, mock } = createHarness([thinkingStop("No action needed.")], "mechanical");
+
+			const started = await session.sendCustomMessage(
+				{
+					customType: "example.notification",
+					content: "Informational update only; no action required.",
+					display: true,
+				},
+				{ deliverAs: "followUp", triggerTurn: true, acceptTerminalEmptyStop: true },
+			);
+			await session.waitForIdle();
+
+			expect(started).toBe(true);
+			expect(mock.calls).toHaveLength(1);
+			expect(emptyStopReminderCount(session)).toBe(0);
+			expect(reminderCount(session)).toBe(0);
+		});
+
+		it("allows a queued followUp notification behind an active human turn to settle silently without relaxing human task recovery", async () => {
+			const { session, mock } = createHarness(
+				[textStop("Done with your request."), thinkingStop("Just an FYI; staying silent.")],
+				"mechanical",
+			);
+			let queued = false;
+			session.subscribe(event => {
+				if (!queued && event.type === "message_start" && event.message.role === "assistant") {
+					queued = true;
+					void session.sendCustomMessage(
+						{
+							customType: "example.notification",
+							content: "Background build succeeded.",
+							display: true,
+						},
+						{ deliverAs: "followUp", triggerTurn: true, acceptTerminalEmptyStop: true },
+					);
+				}
+			});
+
+			await session.prompt("finish the human task");
+			await session.waitForIdle();
+
+			expect(mock.calls).toHaveLength(2);
+			expect(emptyStopReminderCount(session)).toBe(0);
+			expect(reminderCount(session)).toBe(0);
+		});
+
+		it("keeps normal thinking-only recovery when a queued batch mixes a silent notification with a human follow-up", async () => {
+			const { session, mock } = createHarness(
+				[
+					textStop("First task complete."),
+					thinkingStop("Thinking without replying to the human follow-up."),
+					textStop("Here is the answer to your follow-up."),
+				],
+				"mechanical",
+			);
+			session.agent.setFollowUpMode("all");
+			let queued = false;
+			session.subscribe(event => {
+				if (!queued && event.type === "message_start" && event.message.role === "assistant") {
+					queued = true;
+					void session.sendCustomMessage(
+						{
+							customType: "example.notification",
+							content: "Informational update.",
+							display: true,
+						},
+						{ deliverAs: "followUp", triggerTurn: true, acceptTerminalEmptyStop: true },
+					);
+					void session.sendUserMessage("Now summarize the diff.", { deliverAs: "followUp" });
+				}
+			});
+
+			await session.prompt("finish the first task");
+			await session.waitForIdle();
+
+			expect(mock.calls).toHaveLength(3);
+			expect(reminderCount(session)).toBe(1);
+			expect(assistantText(session)).toContain("Here is the answer to your follow-up.");
+		});
+
+		it("does not relax human task recovery when a silent notification arrives during an active human turn", async () => {
+			const { session, mock } = createHarness(
+				[thinkingStop("Thinking during human task without replying."), textStop("Completed the human task.")],
+				"mechanical",
+			);
+			await session.sendCustomMessage(
+				{
+					customType: "example.notification",
+					content: "Informational update.",
+					display: true,
+				},
+				{ deliverAs: "nextTurn", triggerTurn: false, acceptTerminalEmptyStop: true },
+			);
+
+			await session.prompt("finish the human task");
+			await session.waitForIdle();
+
+			expect(mock.calls).toHaveLength(2);
+			expect(reminderCount(session)).toBe(1);
+			expect(assistantText(session)).toContain("Completed the human task.");
+		});
+	});
 });

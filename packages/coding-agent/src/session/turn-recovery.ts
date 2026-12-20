@@ -364,6 +364,12 @@ export interface TurnRecoveryHost {
 	 * the judge path need not provide it.
 	 */
 	unexpectedStopAbortSignal?(): AbortSignal;
+	/**
+	 * Per-turn silent-stop policy for notification-only wakes (#22876):
+	 * `"allow"` when every triggering input since the prior assistant turn opted into silent stops,
+	 * `"disallow"` when any human or non-silent custom input triggered the turn, else `"inherit"`.
+	 */
+	silentStopPolicyForTurn?(assistantMessage: AssistantMessage): "allow" | "disallow" | "inherit";
 	sessionId(): string;
 	emitSessionEvent(event: AgentSessionEvent, options?: { detachExtensions?: boolean }): Promise<void>;
 	scheduleAgentContinue(
@@ -755,6 +761,13 @@ export class TurnRecovery {
 	/** Sets whether one terminal empty stop is accepted for the current prompt. */
 	setAcceptTerminalEmptyStop(accept: boolean): void {
 		this.#acceptTerminalEmptyStopForPrompt = accept;
+	}
+
+	#canAcceptSilentStop(assistantMessage: AssistantMessage): boolean {
+		const policy = this.#host.silentStopPolicyForTurn?.(assistantMessage);
+		if (policy === "allow") return true;
+		if (policy === "disallow") return false;
+		return this.#acceptTerminalEmptyStopForPrompt;
 	}
 
 	/** Consumes any queued Anthropic fallback credit handle for the retry turn. */
@@ -1388,7 +1401,7 @@ export class TurnRecovery {
 			return undefined;
 		}
 
-		if (this.#acceptTerminalEmptyStopForPrompt && assistantMessage.stopReason === "stop") {
+		if (assistantMessage.stopReason === "stop" && this.#canAcceptSilentStop(assistantMessage)) {
 			this.#acceptTerminalEmptyStopForPrompt = false;
 			this.#discardAcceptedTerminalEmptyStop(assistantMessage);
 			this.#emptyStopRetryCount = 0;
@@ -1493,6 +1506,13 @@ export class TurnRecovery {
 			.filter((content): content is TextContent => content.type === "text")
 			.map(content => content.text)
 			.join("\n");
+
+		// Caller-authorized notification-only wakes may finish with signed thinking and no visible reply (#22876).
+		if (!hasNonWhitespace(text) && this.#canAcceptSilentStop(assistantMessage)) {
+			this.#acceptTerminalEmptyStopForPrompt = false;
+			this.#unexpectedStopRetryCount = 0;
+			return false;
+		}
 
 		// A thinking-only terminal turn has no visible assistant message, so both
 		// mechanical and smart modes retry it directly, whether or not the provider
@@ -1871,7 +1891,8 @@ export class TurnRecovery {
 		// A branch entry's parent is the entry before it on the branch.
 		const parentEntry =
 			branchEntry?.parentId === null || branchEntry?.parentId === undefined ? undefined : branch[branchIndex - 1];
-		const prunePrompt = parentEntry?.type === "custom_message";
+		// Preserve displayed notification cards in session history; prune only hidden internal wake prompts (#22876).
+		const prunePrompt = parentEntry?.type === "custom_message" && parentEntry.display === false;
 
 		this.removeAssistantMessageFromActiveContext(assistantMessage, "accepted-terminal-empty-stop");
 		const messages = this.#host.agent.state.messages;
