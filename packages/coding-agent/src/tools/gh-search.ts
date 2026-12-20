@@ -358,6 +358,17 @@ function extractCodeMatchLine(match: GhSearchCodeTextMatch | undefined): string 
 
 const SEARCH_CODE_OR_PATTERN = /(?:^|\s)OR(?:\s|$)/;
 const SEARCH_CODE_SINGLE_QUOTE_PATTERN = /(?:^|\s)'[^']+'(?:\s|$)/;
+const BLOB_URL_COMMIT_PATTERN = /\/blob\/([0-9a-f]{40})(?:\/|$)/i;
+
+/** Extract the 40-hex commit revision from a GitHub `/blob/<rev>/<path>` URL, if present. */
+function extractCodeSearchCommitSha(url: string | undefined): string | undefined {
+	if (!url) return undefined;
+	try {
+		return BLOB_URL_COMMIT_PATTERN.exec(new URL(url).pathname)?.[1];
+	} catch {
+		return BLOB_URL_COMMIT_PATTERN.exec(url.split(/[?#]/, 1)[0] ?? "")?.[1];
+	}
+}
 
 export function formatSearchCodeResults(query: string, repo: string | undefined, items: GhSearchCodeResult[]): string {
 	const lines: string[] = [`# GitHub code search`, "", `Query: ${query}`];
@@ -379,7 +390,9 @@ export function formatSearchCodeResults(query: string, repo: string | undefined,
 		lines.push("");
 		lines.push(`- ${item.path ?? "(unknown path)"}`);
 		pushLine(lines, "  Repo", item.repository?.nameWithOwner);
-		pushLine(lines, "  Commit", formatShortSha(item.sha));
+		// GitHub's /search/code `sha` is the file's Git blob SHA, not a commit revision (#23571).
+		pushLine(lines, "  Commit", formatShortSha(extractCodeSearchCommitSha(item.url)));
+		pushLine(lines, "  Blob SHA", formatShortSha(item.sha));
 		pushLine(lines, "  URL", item.url);
 		pushLine(lines, "  Match", extractCodeMatchLine(item.textMatches?.find(match => match.fragment)));
 	}

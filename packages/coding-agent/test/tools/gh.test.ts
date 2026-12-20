@@ -631,7 +631,7 @@ describe("github tool", () => {
 				"Repository: owner/repo",
 				"- src/lib.ts",
 				"  Repo: owner/repo",
-				"  Commit: abcdef123456",
+				"  Blob SHA: abcdef123456",
 				"  Match: function findThing(): void {",
 			]) {
 				expect(text).toContain(part);
@@ -639,6 +639,34 @@ describe("github tool", () => {
 			const args = argsOf(spy);
 			expect(args[args.indexOf("Accept: application/vnd.github.text-match+json") - 1]).toBe("-H");
 			expect(args).toContain("q=findThing repo:owner/repo");
+		});
+
+		it("labels item sha as Blob SHA and extracts actual Commit revision from blob URL (#23571)", async () => {
+			mockJson({
+				items: [
+					{
+						path: "packages/coding-agent/src/tools/gh-search.ts",
+						sha: "398560f1924879816a8980499248487590b4d3d4",
+						html_url:
+							"https://github.com/can1357/oh-my-pi/blob/41968006cf351193b1c3b142a6e2eaf286707142/packages/coding-agent/src/tools/gh-search.ts",
+						repository: { full_name: "can1357/oh-my-pi" },
+					},
+				],
+			});
+
+			const tool = ghTool();
+			const text = textOf(
+				await executeValidated(tool, "search-code-sha", {
+					op: "search_code",
+					query: "formatSearchCodeResults",
+					repo: "can1357/oh-my-pi",
+					limit: 1,
+				}),
+			);
+
+			expect(text).toContain("  Commit: 41968006cf35");
+			expect(text).toContain("  Blob SHA: 398560f19248");
+			expect(text).not.toContain("  Commit: 398560f19248");
 		});
 
 		it("formats commit results with short sha and message subject", async () => {
