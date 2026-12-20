@@ -85,6 +85,53 @@
 	gap: 4px;
 }
 
+.tr-irc-card,
+.tr-notice-card {
+	align-self: stretch;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 8px 12px;
+	background: var(--bg-raised);
+	border: 1px solid var(--border);
+	border-radius: var(--radius-md);
+}
+
+.tr-irc-summary {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	cursor: pointer;
+	list-style: none;
+	user-select: none;
+}
+
+.tr-irc-summary::-webkit-details-marker {
+	display: none;
+}
+
+.tr-irc-meta {
+	font-family: var(--font-mono);
+	font-size: 11px;
+	color: var(--fg-faint);
+}
+
+.tr-irc-body {
+	color: var(--fg);
+}
+
+.tr-chip--irc {
+	border-color: color-mix(in oklch, var(--accent) 45%, var(--border));
+	color: var(--accent);
+	background: color-mix(in oklch, var(--accent) 10%, transparent);
+}
+
+.tr-chip--notice {
+	border-color: color-mix(in oklch, var(--warn) 45%, var(--border));
+	color: var(--warn);
+	background: color-mix(in oklch, var(--warn) 8%, transparent);
+}
+
 .tr-msg-img {
 	max-height: 240px;
 	max-width: 100%;

@@ -141,3 +141,89 @@ it("mounts only the newest 100 entries and offers the rest", () => {
 	expect(html).not.toContain("message-1-end");
 	expect(html).toContain("show 2 earlier");
 });
+
+it("renders IRC custom entries and parent steers as collapsible IRC cards without raw <irc> markup (#22260)", () => {
+	const html = render({
+		entries: [
+			{
+				type: "custom_message",
+				id: "irc-1",
+				parentId: null,
+				timestamp: TIMESTAMP,
+				customType: "irc:incoming",
+				content:
+					"<irc>\nIncoming IRC message from agent Scout:\nCheck logs\nIf response expected, reply via write\n</irc>",
+				details: { from: "Scout", message: "Check **logs** now" },
+				display: true,
+			},
+			{
+				type: "custom_message",
+				id: "irc-2",
+				parentId: "irc-1",
+				timestamp: TIMESTAMP,
+				customType: "irc:relay",
+				content: "<irc>raw relay envelope</irc>",
+				details: { from: "Anna", to: "Ben", body: "Ready for merge" },
+				display: true,
+			},
+			{
+				type: "custom_message",
+				id: "irc-3",
+				parentId: "irc-2",
+				timestamp: TIMESTAMP,
+				customType: "irc:workpool",
+				content: "<irc>raw pool envelope</irc>",
+				details: { pool: "review", to: "worker-1", body: "Claim PR #42" },
+				display: true,
+			},
+			{
+				type: "message",
+				id: "parent-steer",
+				parentId: "irc-3",
+				timestamp: TIMESTAMP,
+				message: {
+					role: "user",
+					content: '<irc from="parent">Focus on tests</irc>',
+					parentIrc: { from: "Lead", body: "Focus on tests" },
+					timestamp: 1,
+				} as any,
+			},
+		],
+	});
+	expect(countElements(html, ".tr-irc-card")).toBe(4);
+	expect(html).toContain("IRC ← Scout");
+	expect(html).toContain("<strong>logs</strong>");
+	expect(html).toContain("IRC Anna → Ben");
+	expect(html).toContain("Ready for merge");
+	expect(html).toContain("Pool review → worker-1");
+	expect(html).toContain("IRC ← Lead");
+	expect(html).toContain("Focus on tests");
+	expect(html).not.toContain("&lt;irc");
+	expect(html).not.toContain("reply via write");
+});
+
+it("renders <system-notice> custom entries as dedicated notice blocks while leaving user prompts verbatim (#22260)", () => {
+	const html = render({
+		entries: [
+			{
+				type: "custom_message",
+				id: "notice-1",
+				parentId: null,
+				timestamp: TIMESTAMP,
+				customType: "async-result",
+				content: [
+					{ type: "text", text: "<system-notice>\nBackground job **build** finished.\n</system-notice>" },
+					{ type: "image", mimeType: "image/png", data: "AAAA" },
+				],
+				display: true,
+			},
+			userEntry("host-msg", "<system-notice>literal user text</system-notice>"),
+		],
+	});
+	expect(countElements(html, ".tr-notice-card")).toBe(1);
+	expect(html).toContain("Background job <strong>build</strong> finished.");
+	expect(countElements(html, ".tr-notice-card .tr-msg-img")).toBe(1);
+	// Host prompt text containing literal <system-notice> is NOT stripped into a notice card
+	expect(countElements(html, ".tr-row--user")).toBe(1);
+	expect(html).toContain("literal user text");
+});

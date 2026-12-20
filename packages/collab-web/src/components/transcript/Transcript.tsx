@@ -66,6 +66,120 @@ function Row({
 	);
 }
 
+interface ParsedIrcCard {
+	header: string;
+	body: string;
+	meta?: string;
+}
+
+const IRC_CUSTOM_TYPES = new Set(["irc:incoming", "irc:autoreply", "irc:relay", "irc:workpool"]);
+const SYSTEM_NOTICE_ENVELOPE_RE = /^\s*<system-notice(?:\s[^>]*)?>\s*([\s\S]*?)\s*<\/system-notice>\s*$/i;
+const IRC_ENVELOPE_FALLBACK_RE = /^\s*<irc(?:\s[^>]*)?>\s*([\s\S]*?)\s*<\/irc>\s*$/i;
+
+function extractPlainText(content: string | readonly (TextContent | ImageContent)[]): string {
+	if (typeof content === "string") return content;
+	return content
+		.filter((block): block is TextContent => block.type === "text")
+		.map(block => block.text)
+		.join("\n");
+}
+
+function parseIrcCustomEntry(
+	customType: string,
+	details: unknown,
+	content: string | readonly (TextContent | ImageContent)[],
+): ParsedIrcCard | undefined {
+	if (!IRC_CUSTOM_TYPES.has(customType)) return undefined;
+	const rec = details !== null && typeof details === "object" ? (details as Record<string, unknown>) : undefined;
+	const str = (key: string): string | undefined => {
+		const v = rec?.[key];
+		return typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
+	};
+	const from = str("fromLabel") ?? str("from");
+	const to = str("to");
+	const pool = str("pool");
+	const mode = str("mode");
+	const replyTo = str("replyTo");
+
+	let header: string;
+	switch (customType) {
+		case "irc:incoming":
+			header = from ? `IRC ← ${from}` : "IRC incoming";
+			break;
+		case "irc:autoreply":
+			header = from && to ? `IRC autoreply ${from} → ${to}` : from ? `IRC autoreply ← ${from}` : "IRC autoreply";
+			break;
+		case "irc:workpool":
+			header = pool && to ? `Pool ${pool} → ${to}` : pool ? `Pool ${pool}` : to ? `Pool → ${to}` : "Pool";
+			break;
+		default:
+			header = from && to ? `IRC ${from} → ${to}` : from ? `IRC ${from}` : to ? `IRC → ${to}` : "IRC relay";
+			break;
+	}
+
+	let body = customType === "irc:incoming" ? (str("message") ?? str("body")) : (str("body") ?? str("message"));
+	if (!body) {
+		const raw = extractPlainText(content);
+		const unwrapped = raw.match(IRC_ENVELOPE_FALLBACK_RE);
+		body = (unwrapped ? unwrapped[1] : raw).trim();
+	}
+
+	const metaParts = [mode, replyTo ? `reply-to ${replyTo}` : undefined].filter(Boolean);
+	return {
+		header,
+		body,
+		meta: metaParts.length > 0 ? metaParts.join(" · ") : undefined,
+	};
+}
+
+function parseParentIrc(msg: unknown): ParsedIrcCard | undefined {
+	if (msg === null || typeof msg !== "object" || !("parentIrc" in msg)) return undefined;
+	const parentIrc = (msg as { parentIrc?: unknown }).parentIrc;
+	if (parentIrc === null || typeof parentIrc !== "object") return undefined;
+	const rec = parentIrc as Record<string, unknown>;
+	if (typeof rec.body !== "string") return undefined;
+	const from = typeof rec.from === "string" && rec.from.trim().length > 0 ? rec.from.trim() : "parent";
+	return {
+		header: `IRC ← ${from}`,
+		body: rec.body,
+	};
+}
+
+function unwrapSystemNoticeContent(content: string | readonly (TextContent | ImageContent)[]): {
+	unwrapped: boolean;
+	content: string | readonly (TextContent | ImageContent)[];
+} {
+	if (typeof content === "string") {
+		const match = content.match(SYSTEM_NOTICE_ENVELOPE_RE);
+		return match ? { unwrapped: true, content: match[1] ?? "" } : { unwrapped: false, content };
+	}
+	let unwrapped = false;
+	const next = content.map(block => {
+		if (block.type !== "text") return block;
+		const match = block.text.match(SYSTEM_NOTICE_ENVELOPE_RE);
+		if (!match) return block;
+		unwrapped = true;
+		return { ...block, text: match[1] ?? "" };
+	});
+	return { unwrapped, content: unwrapped ? next : content };
+}
+
+function IrcCard({ card }: { card: ParsedIrcCard }): ReactNode {
+	return (
+		<details className="tr-irc-card" open>
+			<summary className="tr-irc-summary">
+				<span className="tr-chip tr-chip--irc">{card.header}</span>
+				{card.meta && <span className="tr-irc-meta">{card.meta}</span>}
+			</summary>
+			{card.body.length > 0 && (
+				<div className="tr-irc-body">
+					<Markdown text={card.body} />
+				</div>
+			)}
+		</details>
+	);
+}
+
 /** Markdown + image thumbnails for user / custom message content. */
 function MsgContent({ content }: { content: string | readonly (TextContent | ImageContent)[] }): ReactNode {
 	if (typeof content === "string") return <Markdown text={content} />;
@@ -195,12 +309,21 @@ const EntryRow = memo(function EntryRow({ entry, results, active, host }: EntryR
 		case "message": {
 			const msg = entry.message;
 			switch (msg.role) {
-				case "user":
+				case "user": {
+					const parentIrc = parseParentIrc(msg);
+					if (parentIrc) {
+						return (
+							<Row kind="custom" gutter="irc" title={entry.timestamp}>
+								<IrcCard card={parentIrc} />
+							</Row>
+						);
+					}
 					return (
 						<Row kind="user" gutter="host" title={entry.timestamp}>
 							<MsgContent content={msg.content} />
 						</Row>
 					);
+				}
 				case "assistant":
 					return (
 						<Row kind="assistant" gutter="agent" title={entry.timestamp}>
@@ -228,6 +351,25 @@ const EntryRow = memo(function EntryRow({ entry, results, active, host }: EntryR
 				);
 			}
 			if (!entry.display) return null;
+			const ircCard = parseIrcCustomEntry(entry.customType, entry.details, entry.content);
+			if (ircCard) {
+				return (
+					<Row kind="custom" gutter="irc" title={entry.timestamp}>
+						<IrcCard card={ircCard} />
+					</Row>
+				);
+			}
+			const notice = unwrapSystemNoticeContent(entry.content);
+			if (notice.unwrapped) {
+				return (
+					<Row kind="custom" gutter="notice" title={entry.timestamp}>
+						<div className="tr-notice-card">
+							<span className="tr-chip tr-chip--notice">{compaction ?? entry.customType}</span>
+							<MsgContent content={notice.content} />
+						</div>
+					</Row>
+				);
+			}
 			return (
 				<Row kind="custom" gutter="" title={entry.timestamp}>
 					<div className="tr-custom">
