@@ -1186,4 +1186,210 @@ describe("AgyHost on-disk conversations", () => {
 			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
 		}
 	});
+
+	it("preserves the live ACP process and ledger across a TTSR mid-stream abort after toolUse steps (#22791)", async () => {
+		const harness = new Harness();
+		const prompts: ContentBlock[][] = [];
+		let cancelCount = 0;
+		const steered = Promise.withResolvers<void>();
+		const streamStarted = Promise.withResolvers<void>();
+		const abortingCancel = Promise.withResolvers<void>();
+		let toolResult: Promise<McpToolOutput> | undefined;
+		const host = new AgyHost({
+			schedule: harness.schedule,
+			startTransport: (options: AgyTransportOptions) => {
+				const connection = {
+					signal: new AbortController().signal,
+					initialize: async () => ({ protocolVersion: 1 }),
+					newSession: async () => {
+						const sessionId = crypto.randomUUID();
+						harness.sessions.push(sessionId);
+						return { sessionId, configOptions: [] };
+					},
+					loadSession: async (params: { sessionId: string }) => {
+						harness.loadSessions.push(params.sessionId);
+						return { configOptions: [] };
+					},
+					closeSession: async () => ({}),
+					setSessionConfigOption: async () => ({ configOptions: [] }),
+					prompt: async (params: { sessionId: string; prompt: ContentBlock[] }): Promise<PromptResponse> => {
+						prompts.push(params.prompt);
+						if (prompts.length === 1) {
+							options.onUpdate({
+								sessionId: params.sessionId,
+								update: { sessionUpdate: "tool_call", toolCallId: "t1", title: "mcp_ide-tools_read" },
+							});
+							toolResult = options.onCall("read", { path: "big.txt" }, params.sessionId);
+							await steered.promise;
+							return { stopReason: "end_turn" };
+						}
+						if (prompts.length === 2) {
+							// Oversized (>8 KB) tool result travels as a steering prompt; previous turn ends to confirm steer.
+							steered.resolve();
+							await toolResult;
+							harness.emitText(options, params.sessionId, "partial violating output");
+							streamStarted.resolve();
+							await abortingCancel.promise;
+							return { stopReason: "cancelled" };
+						}
+						harness.emitText(options, params.sessionId, "clean continuation");
+						return { stopReason: "end_turn" };
+					},
+					cancel: async () => {
+						cancelCount++;
+						abortingCancel.resolve();
+					},
+				} as unknown as AgyConnection;
+				const transport = new FakeTransport(connection);
+				harness.transports.push(transport);
+				return Promise.resolve(transport);
+			},
+		});
+		try {
+			// Step 1 parks at toolUse; Step 2 delivers a >150 KB tool result (above REPLAY_TEXT_LIMIT if forced to replay).
+			const messages: Message[] = [user("read big.txt")];
+			const parked = await run(host, harness, messages, harness.geminiDir, "v1");
+			messages.push(parked.output, readResult(parked.output, "x".repeat(160_000)));
+
+			// Step 2 delivers the tool result, streams partial text, then TTSR aborts mid-stream.
+			const abortController = new AbortController();
+			const abortedStep = host.step(
+				harness.model,
+				{ messages, tools: [READ_TOOL] } as Context,
+				{ geminiDir: harness.geminiDir, credentialVersion: "v1", signal: abortController.signal },
+				harness.writer(),
+			);
+			await streamStarted.promise;
+			abortController.abort();
+			await expect(abortedStep).rejects.toThrow("Request was aborted");
+
+			// Step 3 (ttsr-interrupt) resumes live on the same process and conversation with zero replay.
+			messages.push(user("TTSR reminder: follow the rule"));
+			const continued = await run(host, harness, messages, harness.geminiDir, "v1");
+
+			expect(cancelCount).toBe(1);
+			expect(continued.output.stopReason).toBe("stop");
+			expect(harness.transports).toHaveLength(1);
+			expect(harness.transports[0]!.closed).toBe(false);
+			expect(harness.sessions).toHaveLength(1);
+			expect(promptText(prompts.at(-1)!)).toBe("TTSR reminder: follow the rule");
+		} finally {
+			host.close();
+			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
+		}
+	});
+
+	it("tears down an unresponsive ACP process when graceful abort cancellation fails (#22791)", async () => {
+		const harness = new Harness();
+		const streamStarted = Promise.withResolvers<void>();
+		const host = new AgyHost({
+			schedule: harness.schedule,
+			startTransport: (options: AgyTransportOptions) => {
+				const connection = {
+					signal: new AbortController().signal,
+					initialize: async () => ({ protocolVersion: 1 }),
+					newSession: async () => {
+						const sessionId = crypto.randomUUID();
+						harness.sessions.push(sessionId);
+						return { sessionId, configOptions: [] };
+					},
+					loadSession: async () => ({ configOptions: [] }),
+					closeSession: async () => ({}),
+					setSessionConfigOption: async () => ({ configOptions: [] }),
+					prompt: async (params: { sessionId: string }): Promise<PromptResponse> => {
+						if (harness.transports.length === 1) {
+							harness.emitText(options, params.sessionId, "stuck output");
+							streamStarted.resolve();
+							return await new Promise<PromptResponse>(() => undefined);
+						}
+						harness.emitText(options, params.sessionId, "recovered");
+						return { stopReason: "end_turn" };
+					},
+					cancel: async () => {
+						throw new Error("broken pipe");
+					},
+				} as unknown as AgyConnection;
+				const transport = new FakeTransport(connection);
+				harness.transports.push(transport);
+				return Promise.resolve(transport);
+			},
+		});
+		try {
+			const abortController = new AbortController();
+			const aborted = host.step(
+				harness.model,
+				{ messages: [user("hello")], tools: [READ_TOOL] } as Context,
+				{ geminiDir: harness.geminiDir, credentialVersion: "v1", signal: abortController.signal },
+				harness.writer(),
+			);
+			await streamStarted.promise;
+			abortController.abort();
+			await expect(aborted).rejects.toThrow("Request was aborted");
+
+			// Next step awaits the failed cancellation, observes the torn-down process, and spawns a clean one.
+			const recovered = await run(host, harness, [user("retry")], harness.geminiDir, "v1");
+			expect(recovered.output.stopReason).toBe("stop");
+			expect(harness.transports).toHaveLength(2);
+			expect(harness.transports[0]!.closed).toBe(true);
+			expect(harness.transports[1]!.closed).toBe(false);
+		} finally {
+			host.close();
+			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a live ACP process and ledger intact when replayPrompt rejects an oversized pre-send replay (#22791)", async () => {
+		const harness = new Harness();
+		const prompts: ContentBlock[][] = [];
+		const host = new AgyHost({
+			schedule: harness.schedule,
+			startTransport: (options: AgyTransportOptions) => {
+				const connection = {
+					signal: new AbortController().signal,
+					initialize: async () => ({ protocolVersion: 1 }),
+					newSession: async () => {
+						const sessionId = crypto.randomUUID();
+						harness.sessions.push(sessionId);
+						return { sessionId, configOptions: [] };
+					},
+					loadSession: async () => ({ configOptions: [] }),
+					closeSession: async () => ({}),
+					setSessionConfigOption: async () => ({ configOptions: [] }),
+					prompt: async (params: { sessionId: string; prompt: ContentBlock[] }): Promise<PromptResponse> => {
+						prompts.push(params.prompt);
+						harness.emitText(options, params.sessionId, "ok");
+						return { stopReason: "end_turn" };
+					},
+					cancel: async () => ({}),
+				} as unknown as AgyConnection;
+				const transport = new FakeTransport(connection);
+				harness.transports.push(transport);
+				return Promise.resolve(transport);
+			},
+		});
+		try {
+			const messages: Message[] = [user("hello")];
+			const first = await run(host, harness, messages, harness.geminiDir, "v1");
+			messages.push(first.output);
+
+			// A divergent oversized replay throws locally before sending anything to agy.
+			const hugeHistory = assistantMessage([{ type: "text", text: "é".repeat(75_000) }], { stopReason: "stop" });
+			await expect(
+				run(host, harness, [user("diverged"), hugeHistory, user("next")], harness.geminiDir, "v1"),
+			).rejects.toThrow(/Antigravity CLI conversation replay.*byte limit.*prompt was not sent/);
+
+			// The live process was not killed and the live ledger still resumes the original conversation.
+			expect(harness.transports).toHaveLength(1);
+			expect(harness.transports[0]!.closed).toBe(false);
+			messages.push(user("follow up on original"));
+			const resumed = await run(host, harness, messages, harness.geminiDir, "v1");
+			expect(resumed.output.stopReason).toBe("stop");
+			expect(harness.transports).toHaveLength(1);
+			expect(harness.sessions).toHaveLength(1);
+			expect(promptText(prompts.at(-1)!)).toBe("follow up on original");
+		} finally {
+			host.close();
+			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
+		}
+	});
 });

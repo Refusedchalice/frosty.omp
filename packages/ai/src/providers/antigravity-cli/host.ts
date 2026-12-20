@@ -225,6 +225,8 @@ export class AgyHost implements ProviderSessionState {
 	readonly #queued: PendingCall[] = [];
 	#step: ActiveStep | undefined;
 	#turn: Turn | undefined;
+	/** In-flight graceful turn cancellation started by a caller abort; awaited before the next step plans. */
+	#pendingCancellation: Promise<void> | undefined;
 	readonly #turns = new Set<Turn>();
 	#loading: object | undefined;
 	#idleStop: AgyTimer | undefined;
@@ -293,7 +295,7 @@ export class AgyHost implements ProviderSessionState {
 		this.#cancelIdleStop();
 		const step: ActiveStep = {
 			writer,
-			messages: context.messages,
+			messages: [...context.messages],
 			done: Promise.withResolvers<void>(),
 			interrupted: Promise.withResolvers<never>(),
 			controller: new AbortController(),
@@ -304,14 +306,62 @@ export class AgyHost implements ProviderSessionState {
 		this.#step = step;
 		// A new account directory also changes the credential, which restarts agy there.
 		this.#geminiDir = options.geminiDir;
+		let stepTouchedTurn = false;
+		let deliveredTurnPrefix: { conversationId: string; messages: readonly Message[] } | undefined;
+		let preSendError: unknown;
+		const abortStepOnly = (error: Error): void => {
+			step.controller.abort(error);
+			step.interrupted.reject(error);
+			step.done.reject(error);
+		};
+		const buildReplayPreSend = (messages: readonly Message[]): ContentBlock[] => {
+			try {
+				const blocks = replayPrompt(messages);
+				if (!blocks.length) throw new Error("Antigravity CLI has nothing new to send for this request");
+				return blocks;
+			} catch (error) {
+				preSendError = error;
+				throw error;
+			}
+		};
 		const onAbort = () => {
 			step.aborted = true;
-			this.#fail(new Error("Request was aborted"));
+			const abortError = new Error("Request was aborted");
+			if (this.#loading || (stepTouchedTurn && (!this.#process || this.#pending))) {
+				this.#fail(abortError);
+				return;
+			}
+			// Preserve the healthy ACP process and live ledger on caller/TTSR aborts (#22791):
+			// cancel only the active turn gracefully, and tear down only the unresponsive process if cancel fails.
+			abortStepOnly(abortError);
+			if (stepTouchedTurn && this.#turn) {
+				const delivered = deliveredTurnPrefix;
+				const pendingCancellation: Promise<void> = this.#cancelTurn().then(
+					() => {
+						if (this.#pendingCancellation !== pendingCancellation) return;
+						this.#pendingCancellation = undefined;
+						if (delivered && this.#conversation?.id === delivered.conversationId) {
+							this.#commitLedger(delivered.conversationId, delivered.messages);
+						}
+						if (!this.#step) this.#armIdleStop();
+					},
+					() => {
+						if (this.#pendingCancellation !== pendingCancellation) return;
+						this.#pendingCancellation = undefined;
+						this.#ledger = undefined;
+						this.#stopProcess();
+					},
+				);
+				this.#pendingCancellation = pendingCancellation;
+			}
 		};
 		options.signal?.addEventListener("abort", onAbort, { once: true });
 		try {
 			if (options.signal?.aborted) onAbort();
 			step.controller.signal.throwIfAborted();
+			if (this.#pendingCancellation) {
+				await this.#setup(this.#pendingCancellation);
+			}
 			const cwd = options.cwd ?? process.cwd();
 			const tools = (context.tools ?? []).map(toMcpTool);
 			const toolsKey = stableStringifyJson(tools);
@@ -343,6 +393,8 @@ export class AgyHost implements ProviderSessionState {
 			) {
 				plan = planTurn(context.messages, undefined);
 			}
+			// Validate pre-send replay limits before abandoning the live turn or touching #process/#ledger (#22791).
+			let replay = plan.kind === "resume" ? undefined : buildReplayPreSend(plan.replay);
 			if (plan.kind !== "resume") await this.#setup(this.#abandonTurn());
 			if (!this.#process || processMoves || credentialChanged) {
 				// A credential-only restart can load the same native conversation once its prompt settles.
@@ -367,6 +419,7 @@ export class AgyHost implements ProviderSessionState {
 				} catch {
 					logger.debug("Antigravity CLI checkpoint unavailable; replaying the supplied transcript");
 					plan = { kind: "fresh", replay: [...context.messages] };
+					replay = buildReplayPreSend(plan.replay);
 				}
 			}
 			if (loadId) {
@@ -378,9 +431,9 @@ export class AgyHost implements ProviderSessionState {
 					this.#stopProcess();
 					await this.#startProcess(tools, toolsKey, cwd, step, options.credentialVersion);
 					plan = { kind: "fresh", replay: [...context.messages] };
+					replay = buildReplayPreSend(plan.replay);
 				}
 			}
-			const replay = plan.kind === "resume" ? undefined : replayPrompt(plan.replay);
 			if (plan.kind === "fresh") {
 				await this.#setup(this.#unloadConversation());
 				const created = await this.#setup(
@@ -405,13 +458,18 @@ export class AgyHost implements ProviderSessionState {
 				if (pending?.drain) await this.#setup(pending.drain);
 				if (plan.toolResult && (!pending || pending.state === "detached")) {
 					this.#releasePending();
+					stepTouchedTurn = true;
 					this.#prompt(model.id, [...lateToolResultPrompt(plan.toolResult), ...plan.input.flatMap(inputBlocks)]);
+					if (this.#conversation) {
+						deliveredTurnPrefix = { conversationId: this.#conversation.id, messages: step.messages };
+					}
 				} else {
 					pending?.expiry.cancel();
 					const delivery = plan.toolResult && toolResultDelivery(plan.toolResult);
 					const steer = [...(delivery?.prompt ?? []), ...plan.input.flatMap(inputBlocks)];
 					if (steer.length > 0) {
 						const previous = this.#turn;
+						stepTouchedTurn = true;
 						this.#prompt(model.id, steer);
 						// The old prompt settling proves agy accepted the steer before the held tool resumes.
 						if (previous) await this.#awaitSteerAcceptance(previous);
@@ -420,19 +478,36 @@ export class AgyHost implements ProviderSessionState {
 					if (delivery) {
 						if (this.#pending !== pending || !pending || pending.state !== "parked")
 							throw new Error("Antigravity CLI tool continuation was interrupted");
+						stepTouchedTurn = true;
 						this.#releasePending()?.settle(delivery.mcp);
 						// agy awaits every sibling call of one response, so the next one becomes this step's tool call.
 						const sibling = this.#queued.shift();
 						if (sibling) this.#park(sibling, step);
 					}
+					if (stepTouchedTurn && this.#conversation && !this.#pending) {
+						deliveredTurnPrefix = { conversationId: this.#conversation.id, messages: step.messages };
+					}
 				}
 			} else {
-				if (!replay?.length) throw new Error("Antigravity CLI has nothing new to send for this request");
+				if (!replay?.length) {
+					const emptyError = new Error("Antigravity CLI has nothing new to send for this request");
+					preSendError = emptyError;
+					throw emptyError;
+				}
+				stepTouchedTurn = true;
 				this.#prompt(model.id, replay);
+				if (this.#conversation) {
+					deliveredTurnPrefix = { conversationId: this.#conversation.id, messages: step.messages };
+				}
 			}
 			await step.done.promise;
 		} catch (error) {
-			this.#fail(error);
+			if (error !== undefined && error === preSendError) {
+				// Pre-send validation failed locally before touching ACP; keep #process and #ledger alive (#22791).
+				abortStepOnly(error instanceof Error ? error : new Error(String(error)));
+			} else if (!step.aborted) {
+				this.#fail(error);
+			}
 			throw step.aborted ? new Error("Request was aborted") : mapAgyError(error);
 		} finally {
 			options.signal?.removeEventListener("abort", onAbort);
@@ -603,6 +678,7 @@ export class AgyHost implements ProviderSessionState {
 	#stopProcess(): void {
 		const agy = this.#process;
 		this.#process = undefined;
+		this.#pendingCancellation = undefined;
 		if (this.#turn || this.#pending) this.#ledger = undefined;
 		this.#turn?.stopped.reject(new Error("Antigravity CLI turn stopped"));
 		this.#turn = undefined;
@@ -893,7 +969,7 @@ export class AgyHost implements ProviderSessionState {
 				pendingState: this.#pending?.state,
 				queued: this.#queued.length,
 			});
-			if (this.#process === agy)
+			if (this.#process === agy && rejection !== "turn cancelling")
 				this.#fail(new Error(`Antigravity CLI requested a tool outside the active step (${rejection})`));
 			return errorOutput("Tool call rejected; no execution occurred.");
 		}
