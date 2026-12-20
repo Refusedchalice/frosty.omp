@@ -863,4 +863,42 @@ describe("chart label column", () => {
 		expect(end(head!.x, head!.content)).toBeLessThan(name!.x);
 		expect(end(name!.x, name!.content)).toBeLessThan(Number(bars[0]![1]));
 	});
+
+	it("sizes Cyrillic, Greek, and accented Latin labels from DejaVu Sans advances without early clipping or bar overlap (#22976)", () => {
+		// Lowercase labels whose real DejaVu Sans width at 13 px is <= 260 px must stay on one line intact.
+		const lowercaseNames = [
+			"очередь отложенных задач записи",
+			"Διαχείριση ανθρώπινου δυναμικού",
+			"Správa a údržba informačních systémů",
+		];
+		const lowerTable = analyzeTable(
+			["Name", "Count"],
+			[
+				[lowercaseNames[0]!, "42"],
+				[lowercaseNames[1]!, "28"],
+				[lowercaseNames[2]!, "19"],
+			],
+		);
+		const lowerSvg = renderChartSvg(buildChart(lowerTable, planChart(lowerTable)!)!);
+		const lowerRendered = labels(lowerSvg).map(label => label.content);
+		for (const expected of lowercaseNames) {
+			expect(lowerRendered).toContain(expected);
+		}
+		expect(lowerRendered.some(text => text.includes("…"))).toBe(false);
+
+		// Wide and all-caps Cyrillic/Latin/Greek labels must stay clear of the plot bars (DejaVu Sans 2.37 widths at 13 px).
+		const wideWidths: Record<string, number> = {
+			"ЖИЛИЩНО-КОММУНАЛЬНАЯ СФЕРА": 246.4,
+			"ФИЛИАЛ В ЖЕЛЕЗНОДОРОЖНОМ": 228.5,
+			["Щ".repeat(16)]: 16 * 1.09375 * 13,
+			["Ŵ".repeat(16)]: 16 * 0.9888 * 13,
+			["Ψ".repeat(16)]: 16 * 0.7871 * 13,
+		};
+		const wideTable = analyzeTable(
+			["Name", "Count"],
+			Object.keys(wideWidths).map((name, i) => [name, String(50 - i * 8)]),
+		);
+		const wideSvg = renderChartSvg(buildChart(wideTable, planChart(wideTable)!)!);
+		expectClear(wideSvg, label => wideWidths[label.content] ?? 0);
+	});
 });

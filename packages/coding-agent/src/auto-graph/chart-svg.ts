@@ -140,7 +140,8 @@ const MAX_GROUP_CHARS = 20;
 const GROUP_GAP = 8;
 /**
  * Bound on how much wider semibold text sets than {@link measure} estimates for regular text: DejaVu Sans
- * Bold over the Book advances {@link ASCII_ADVANCE} holds reaches 1.24 (`I`, `J`), so no bold label outgrows it.
+ * Bold over the Book advances {@link DEJAVU_ADVANCE} holds stays within 1.25 (entries where Bold exceeds
+ * 1.25× Book are raised to Bold / 1.25), so no bold label outgrows it.
  */
 const SEMIBOLD_WIDTH = 1.25;
 /** Opacity of marks beside an emphasized one. */
@@ -5656,28 +5657,48 @@ function trim(value: number): string {
 }
 
 /**
- * Advance per em of each printable ASCII character, space through `~`, in DejaVu Sans: the widest face
- * {@link FONT} lists, and the one Linux hosts without the faces before it set the chart in. Estimating
- * from it keeps text inside the room {@link measure} sizes for it on every face of the stack.
+ * Advance per em (in hundredths, rounded up; `0xff` = unmapped) of U+0020–U+04FF
+ * (ASCII, Latin-1, Latin Extended, Greek, Cyrillic) in DejaVu Sans 2.37, raised to
+ * Bold / {@link SEMIBOLD_WIDTH} where DejaVu Sans Bold is wider than that (#22976).
+ * DejaVu Sans is the widest face {@link FONT} lists, and the one Linux hosts without
+ * the faces before it set the chart in.
  */
-const ASCII_ADVANCE = [
-	0.32, 0.41, 0.46, 0.84, 0.64, 0.96, 0.78, 0.28, 0.4, 0.4, 0.5, 0.84, 0.32, 0.37, 0.32, 0.34, 0.64, 0.64, 0.64, 0.64,
-	0.64, 0.64, 0.64, 0.64, 0.64, 0.64, 0.34, 0.34, 0.84, 0.84, 0.84, 0.54, 1, 0.69, 0.69, 0.7, 0.78, 0.64, 0.58, 0.78,
-	0.76, 0.3, 0.3, 0.66, 0.56, 0.87, 0.75, 0.79, 0.61, 0.79, 0.7, 0.64, 0.62, 0.74, 0.69, 0.99, 0.69, 0.62, 0.69, 0.4,
-	0.34, 0.4, 0.84, 0.5, 0.5, 0.62, 0.64, 0.55, 0.64, 0.62, 0.36, 0.64, 0.64, 0.28, 0.28, 0.58, 0.28, 0.98, 0.64, 0.62,
-	0.64, 0.64, 0.42, 0.53, 0.4, 0.64, 0.6, 0.82, 0.6, 0.6, 0.53, 0.64, 0.34, 0.64, 0.84,
-];
+const DEJAVU_ADVANCE = Uint8Array.from(
+	atob(
+		"ICkuVEBgThwoKDJUICUgIkBAQEBAQEBAQEAiIlRUVDZkRUVGTkA6TkweHkI4V0tPPU9GQD5KRWNFPkUoIihUMjI+QDdAPiRAQBwc" +
+			"OhxiQD5AQCo1KEA8Ujw8NUAiQFT///////////////////////////////////////////8gKUBAQEAiMjJkMD5UJWQyMlQpKTJA" +
+			"QCAyKTA+YWFhNkVFRUVFRWJGQEBAQB4eHh5OS09PT09PVE9KSkpKPj0/Pj4+Pj4+Yzc+Pj4+HBwcHD5APj4+Pj5UPkBAQEA8QDxF" +
+			"PkU+RT5GN0Y3RjdGN05ATkBAPkA+QD5APkA+TkBOQE5ATkBMQFxGHhweHB4cHhweHDw4HhxCOjo4HDgcOCc4LTkeS0BLQEtAUktA" +
+			"Tz5PPk8+a2dGKkYqRipANUA1QDVANT4oPig+KEpASkBKQEpASkBKQGNSPjw+RTVFNUU1JEBKRUBFQEdGN05SRUA+QE8+OiRORWMk" +
+			"IEs6HTxiS0BPXD5fTEJARkA1QC0oPig+VkBNSUtKRTVDQzo1QEM6NEAeNS4ej4J0VE83YV9VRT4eHE8+SkBKQEpASkBKQD5FPkU+" +
+			"YmNOQE5AQjpPPk8+Qzocj4J0TkBwRUtART5iY08+RT5FPkA+QD4eHB4cTz5PPkYqRipKQEpAQDU+KD81TEBKVEY+RTVFPkA+Tz5P" +
+			"Pk8+Tz4+PDBVMBxkZEVGNzg+NTU/MkVKRUA+HhxPQEYqPjw9QEBANzdARj4+Ujc2TkMcRkA/PDxAQEAsJCwtOBxHYmJiQUFAPlZJ" +
+			"QiwsNCoqNjY9PTUiIzEtKChKPjw8Ujw+ODc6OjQ0NDRPOkNHQh5DM0k0NGZqZlQ+TlVHQjQ0Q0MpKBIaHh4mNCYcLiAgIB8fJSUy" +
+			"MjIyMjIcMjIyHDIyMiIiHx8yMicgMjIyMjIyIDIrEiYtJTIyMjIy//8yMjX/////Mv///zL//////////wAAAAAAAAAAAAAAAAAA" +
+			"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/wAAAP///wAA" +
+			"/wD/AAAAAAAAAP////////////////9COVdDHBxLQf//Mjc3NyIe/////zIyRiBLWC7/Uv9TUyJFRThFQEVMTx5CRVdLQE9MPf9A" +
+			"Pj5PRU9NHj5CN0AiOkJAPD43N0A+Ijs8QDg4PkBAO0A9OkI6QlQiOj46VEI+PkZVRkJUQ08+QTs6LkJCVz9eVExCUD5FPU0/Rj4+" +
+			"NkNANxxPPj49QEZXQkBHRkdAQE89RkAeHh5uaU9HSz5MRUVFPU9AbEFLS0dMV0xPTD1GPj5XRU5Fa25UWUVGbEY+Pjs1Rj5bNkFB" +
+			"PUBMQj5CQDc7PFY8RTxcX0dPOzdVPT4+PzU3NRwcHFtaQj1BPEJeVE5EX0tYT3RlTz5nU0A3VlhPPk9DT0NkW2BMdmdeVEY3NQAA" +
+			"AAAAKipOREU7PUA9NUQ8QTZsW0E2Rz1HPUc9VlRNQ2ZYbVxYRkY3Pjs+PD48RTxeUUU8RTxFQF9JX0kebFtCPU5ETENORUU8Wk4c" +
+			"RT5FPmJjQD5PPk8+bFtBNkM6S0FLQU8+Tz5PPkY3Pjw+PD48RTw9NVlPRDxFPEU8",
+	),
+	c => c.charCodeAt(0),
+);
 
 /**
- * Estimated width of `content` set in the chart's sans at `size`: ASCII at DejaVu Sans' advances
- * ({@link ASCII_ADVANCE}), wide characters (CJK, arrows, dashes) at a full em, other letters
- * (accented, Greek, Cyrillic) at a capital's.
+ * Estimated width of `content` set in the chart's sans at `size`: U+0020–U+04FF
+ * (ASCII, Latin-1, Latin Extended, Greek, Cyrillic) at DejaVu Sans' advances
+ * ({@link DEJAVU_ADVANCE}), wide characters (CJK, arrows, dashes) at a full em,
+ * other unmapped characters below U+1100 at 0.7 em.
  */
 function measure(content: string, size: number): number {
 	let em = 0;
 	for (const char of content) {
 		const code = char.codePointAt(0)!;
-		em += ASCII_ADVANCE[code - 0x20] ?? (code >= 0x1100 ? 1 : 0.7);
+		const idx = code - 0x20;
+		const hundredths = idx >= 0 && idx < DEJAVU_ADVANCE.length ? DEJAVU_ADVANCE[idx]! : 0xff;
+		em += hundredths !== 0xff ? hundredths / 100 : code >= 0x1100 ? 1 : 0.7;
 	}
 	return em * size;
 }
