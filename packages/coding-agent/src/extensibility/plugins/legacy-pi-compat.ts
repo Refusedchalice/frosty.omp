@@ -3003,6 +3003,12 @@ function resolveLegacyPiSpecifier(args: { path: string; importer: string }): Leg
 	isResolvingLegacyPiSpecifier = true;
 	try {
 		const resolved = resolveRemappedLegacyPiSpecifier(remappedSpecifier, args);
+		// Prevent self-import cycle in Bun >= 1.5 where onResolve also fires for
+		// transitive imports inside a plugin-resolved compat shim (e.g.
+		// legacy-pi-ai-shim.ts importing the real "@oh-my-pi/pi-ai").
+		if (resolved && !resolved.namespace && args.importer && path.resolve(resolved.path) === path.resolve(args.importer)) {
+			return undefined;
+		}
 		// A canonical specifier that remaps to itself and already resolves to the
 		// same host file from its importer (host code, e.g. `/login` requiring
 		// `@oh-my-pi/pi-ai/index.js`) has nothing to rewrite: decline and let Bun
