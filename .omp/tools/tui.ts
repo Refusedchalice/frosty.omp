@@ -736,7 +736,13 @@ function connectSocket(
 				}
 			},
 			() => {
-				if (session.sock === conn) session.sock = null;
+				if (session.sock === conn) {
+					session.sock = null;
+					for (const waiter of session.waiters.splice(0)) {
+						clearTimeout(waiter.timer);
+						waiter.reject(new Error(`debug socket closed for session "${session.name}"`));
+					}
+				}
 			},
 		);
 		session.sock = conn;
@@ -1202,18 +1208,36 @@ const factory = (omp: ToolHost) => {
 				closed: false,
 			};
 			const active = session;
+			const rejectWaiters = (reason: string) => {
+				for (const waiter of active.waiters.splice(0)) {
+					clearTimeout(waiter.timer);
+					waiter.reject(new Error(reason));
+				}
+			};
 			proc.exited.then(
 				(code) => {
 					active.exit = code;
+					if (!active.closed) rejectWaiters(`"${target}" exited (code ${code})`);
 				},
 				(error) => {
 					active.exit = 1;
 					active.exitError = error;
+					if (!active.closed) rejectWaiters(`"${target}" exited with error`);
 				},
 			);
 			for (const chunk of pending) capture(session, chunk);
 			pending.length = 0;
 			sessions.set(name, session);
+
+			const throwIfExited = () => {
+				if (session.exit === null) return;
+				const tail = visible(Buffer.concat(session.raw)).slice(-3000);
+				if (session.exitError) throw session.exitError;
+				throw new Error(
+					`"${target}" exited immediately (code ${session.exit}).\n` +
+						`terminal tail: ${tail || "(empty)"}`,
+				);
+			};
 
 			const deadline = Date.now() + (params.timeout ?? 15) * 1000;
 			const connected = await connectSocket(
@@ -1221,29 +1245,38 @@ const factory = (omp: ToolHost) => {
 				sockPath,
 				(params.timeout ?? 15) * 1000,
 			);
-			if (session.exit !== null) {
-				const tail = visible(Buffer.concat(session.raw)).slice(-3000);
-				if (session.exitError) throw session.exitError;
-				throw new Error(
-					`"${target}" exited immediately (code ${session.exit}).\n` +
-						`terminal tail: ${tail || "(empty)"}`,
-				);
-			}
+			throwIfExited();
 			let text = `session "${name}": ${target} pid=${proc.pid} pty=${cols}x${rows}`;
 			if (connected) {
 				// The socket binds at terminal entry, before the first frame
 				// paints; retry until the snapshot exists so `start` reliably
-				// returns the opening screenshot.
-				let shot = await request(session, { op: "text" });
-				while (
-					shot.ok === false &&
-					String(shot.error ?? "").includes("no frame painted yet") &&
-					session.exit === null &&
-					Date.now() < deadline
-				) {
-					await sleep(50);
+				// returns the opening screenshot. If the child exits while the
+				// opening request is in flight, surface its exit code and
+				// terminal tail instead of waiting out the request timeout (#23570).
+				let shot: Record<string, unknown>;
+				try {
 					shot = await request(session, { op: "text" });
+					while (
+						shot.ok === false &&
+						String(shot.error ?? "").includes("no frame painted yet") &&
+						session.exit === null &&
+						Date.now() < deadline
+					) {
+						await sleep(50);
+						shot = await request(session, { op: "text" });
+					}
+				} catch (err) {
+					if (session.exit === null) {
+						await Promise.race([proc.exited.catch(() => {}), sleep(500)]);
+					}
+					if (session.exit !== null) {
+						// Give trailing PTY stderr chunks a brief tick to flush into session.raw.
+						await sleep(50);
+						throwIfExited();
+					}
+					throw err;
 				}
+				throwIfExited();
 				text += `\n${screenshotText(shot)}`;
 			} else {
 				text +=
