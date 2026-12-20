@@ -937,7 +937,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 						});
 					}
 					const response = await this.#write(request, current, signal);
-					if (!response.error) wroteAny = true;
+					wroteAny = true;
 					const notice = resolveCheckoutNotice?.({
 						path: request.path,
 						moveTo: request.moveTo,

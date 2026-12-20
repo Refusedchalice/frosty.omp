@@ -766,7 +766,8 @@ export class CredentialBlocks implements BlocksApi {
 		)
 			return false;
 		const nowMs = Date.now();
-		const globalBlocked = this.#exactBlockedUntil(credentialId, providerKey, undefined, persistedScopes) !== undefined;
+		const globalBlocked =
+			this.#exactBlockedUntil(credentialId, providerKey, undefined, persistedScopes) !== undefined;
 		if (globalBlocked) {
 			if (!this.#deps.strategies(provider)?.healsGlobalBlocks) return false;
 			if (this.#isHealingSuppressed(providerKey, credentialId, nowMs)) return false;

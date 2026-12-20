@@ -40,8 +40,9 @@ describe("hashline oversized line unseen-lines recovery hint (#23569)", () => {
 		// Exactly 50 KiB (51,200 bytes): keeps :raw recovery hint and succeeds after reading :1:raw.
 		const fitPath = "line51200.txt";
 		await fs.writeFile(path.join(cwd, fitPath), `${"x".repeat(51_200)}\n`);
-		const fitHeader = textOf(await readTool.execute("r1", { path: `${fitPath}:1-1` } as never, undefined, undefined, ctx))
-			.split("\n")[0]!;
+		const fitHeader = textOf(
+			await readTool.execute("r1", { path: `${fitPath}:1-1` } as never, undefined, undefined, ctx),
+		).split("\n")[0]!;
 		const fitInput = `${fitHeader}\nPUT 1-1:\n+short\n`;
 		const fitFirst = await editTool.execute("e1", { input: fitInput } as never, undefined, undefined, ctx);
 		expect(fitFirst.isError).toBe(true);
@@ -55,8 +56,9 @@ describe("hashline oversized line unseen-lines recovery hint (#23569)", () => {
 		// 1 byte over 50 KiB (51,201 bytes): does NOT point to a dead-end :raw read; explains limit & alternatives.
 		const overPath = "line51201.txt";
 		await fs.writeFile(path.join(cwd, overPath), `${"x".repeat(51_201)}\n`);
-		const overHeader = textOf(await readTool.execute("r3", { path: `${overPath}:1-1` } as never, undefined, undefined, ctx))
-			.split("\n")[0]!;
+		const overHeader = textOf(
+			await readTool.execute("r3", { path: `${overPath}:1-1` } as never, undefined, undefined, ctx),
+		).split("\n")[0]!;
 		const overInput = `${overHeader}\nPUT 1-1:\n+short\n`;
 		const overFirst = await editTool.execute("e3", { input: overInput } as never, undefined, undefined, ctx);
 		const overText = textOf(overFirst);

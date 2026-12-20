@@ -46,7 +46,9 @@ describe("hashline multi-section rejection diagnostics (#22968)", () => {
 		// Valid section for a.ts paired with an invented #0000 tag for b.ts.
 		const rejected = await editTool.execute(
 			"e1",
-			{ input: `${headerA}\nPUT 1-1:\n+export const a = 10;\n[b.ts#0000]\nPUT 1-1:\n+export const b = 20;\n` } as never,
+			{
+				input: `${headerA}\nPUT 1-1:\n+export const a = 10;\n[b.ts#0000]\nPUT 1-1:\n+export const b = 20;\n`,
+			} as never,
 			undefined,
 			undefined,
 			ctx,

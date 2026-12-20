@@ -24,7 +24,7 @@ function makeReport(fetchedAt: number, scopes: readonly string[] = ["chat", "spa
 		limits: scopes.map(scope => ({
 			id: scope,
 			label: scope,
-			scope: { tier: scope },
+			scope: { provider: PROVIDER, tier: scope },
 			amount: { used: 10, limit: 100, remaining: 90, unit: "percent" },
 			window: { id: "5h", label: "5h", resetsAt: fetchedAt + HOUR_MS },
 			status: "ok",
@@ -33,8 +33,9 @@ function makeReport(fetchedAt: number, scopes: readonly string[] = ["chat", "spa
 }
 
 const strategy: CredentialRankingStrategy = {
-	provider: PROVIDER,
-	blockScope: ctx => (ctx.modelId?.includes("spark") ? "spark" : "chat"),
+	findWindowLimits: () => ({}),
+	windowDefaults: { primaryMs: 5 * HOUR_MS, secondaryMs: 7 * 24 * HOUR_MS },
+	blockScope: ctx => (ctx?.modelId?.includes("spark") ? "spark" : "chat"),
 	healableBlockScopes: report =>
 		report.limits.map(limit => ({
 			blockScope: limit.id,
