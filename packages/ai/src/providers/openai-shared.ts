@@ -1452,10 +1452,17 @@ export function applyChatCompletionsCompatPolicy(params: OpenAICompletionsParams
 				};
 				break;
 			case "openrouter-enabled-false":
-				if (reasoning.wireEffort !== undefined) {
-					(params as typeof params & { reasoning?: { effort?: string } }).reasoning = {
-						effort: reasoning.wireEffort,
-					};
+				// Only emit nested `reasoning: { effort }` when the enabled dialect is actually
+				// `openrouter`: an independently learned `openrouter-enabled-false` off switch on
+				// an `openai`-dialect endpoint must not rewrite enabled turns to nested `reasoning` (#22021).
+				if (reasoning.dialect === "openrouter") {
+					if (reasoning.wireEffort !== undefined) {
+						(params as typeof params & { reasoning?: { effort?: string } }).reasoning = {
+							effort: reasoning.wireEffort,
+						};
+					}
+				} else if (!reasoning.omitReasoningEffort && reasoning.wireEffort !== undefined) {
+					params.reasoning_effort = reasoning.wireEffort as Effort;
 				}
 				break;
 			default:

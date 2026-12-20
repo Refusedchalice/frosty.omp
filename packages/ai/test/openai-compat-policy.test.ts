@@ -106,6 +106,22 @@ describe("OpenAI compat policy", () => {
 		expect(responses.reasoning as unknown).toEqual({ enabled: false });
 	});
 
+	it("keeps top-level reasoning_effort on enabled openai-dialect chat requests even when reasoningDisableMode is openrouter-enabled-false (#22021)", () => {
+		const chat = chatParams();
+		applyChatCompletionsCompatPolicy(
+			chat,
+			resolveOpenAICompatPolicy(
+				compatModel("openai-completions", {
+					thinkingFormat: "openai",
+					reasoningDisableMode: "openrouter-enabled-false",
+				}),
+				{ endpoint: "chat-completions", reasoning: Effort.Low },
+			),
+		);
+		expect(chat.reasoning_effort).toBe("low");
+		expect(chat.reasoning).toBeUndefined();
+	});
+
 	it("omits effort for both wire adapters from one catalog flag", () => {
 		const { chat, responses } = applyBoth({ omitReasoningEffort: true }, { reasoning: Effort.High });
 		expect(chat.reasoning_effort).toBeUndefined();

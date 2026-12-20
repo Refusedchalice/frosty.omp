@@ -270,6 +270,73 @@ describe("unknown-dialect thinking off switch", () => {
 			disable: { mode: "chat-template-thinking-false" },
 		});
 	});
+
+	it("does not emit Responses-style reasoning.effort on /v1/chat/completions for requiresEffort off-requests or learned openrouter-enabled-false (#22021)", async () => {
+		await using temp = await TempDir.create("thinking-probe-");
+		const mandatoryModel = buildModel({
+			id: "mistral-custom",
+			name: "Mistral Custom",
+			provider: "magpie",
+			api: "openai-completions",
+			baseUrl: "http://127.0.0.1:3425/v1",
+			reasoning: true,
+			thinking: { mode: "effort", efforts: [Effort.Low, Effort.High, Effort.Max], requiresEffort: true },
+			input: ["text"],
+			contextWindow: 128_000,
+			maxTokens: 16_384,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		});
+		const test = harness(
+			temp,
+			body => {
+				if (body.reasoning !== undefined) {
+					return Response.json(
+						{
+							detail: [
+								{
+									type: "extra_forbidden",
+									loc: ["body", "reasoning"],
+									msg: "Extra inputs are not permitted",
+									input: body.reasoning,
+								},
+							],
+						},
+						{ status: 422 },
+					);
+				}
+				return chatSuccess();
+			},
+			mandatoryModel,
+		);
+		expect((await test.off()).stopReason).toBe("stop");
+		expect(test.requests).toHaveLength(1);
+		expect(test.sent().reasoning_effort).toBe("low");
+		expect(test.sent().reasoning).toBeUndefined();
+
+		// Even when a non-mandatory openai-dialect model independently learns `openrouter-enabled-false`
+		// as its off switch, subsequent enabled effort turns still emit top-level `reasoning_effort`.
+		const optionalTest = harness(
+			temp,
+			body => {
+				if (isCapabilityProbe(body)) {
+					return offEncoding(body) === "openrouter-enabled-false" ? chatSuccess(0) : chatSuccess(8);
+				}
+				if (body.reasoning !== undefined && (body.reasoning as Record<string, unknown>).effort !== undefined) {
+					return Response.json(
+						{ detail: [{ type: "extra_forbidden", loc: ["body", "reasoning"] }] },
+						{ status: 422 },
+					);
+				}
+				return chatSuccess();
+			},
+			deepseekModel(),
+		);
+		expect((await optionalTest.off()).stopReason).toBe("stop");
+		expect(optionalTest.stored()?.disable?.mode).toBe("openrouter-enabled-false");
+		expect((await optionalTest.run(Effort.Low)).stopReason).toBe("stop");
+		expect(optionalTest.sent().reasoning_effort).toBe("low");
+		expect(optionalTest.sent().reasoning).toBeUndefined();
+	});
 });
 
 describe("unknown-model thinking negotiation", () => {

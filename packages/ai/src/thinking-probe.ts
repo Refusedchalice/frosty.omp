@@ -539,8 +539,24 @@ export function withProbedThinking<TApi extends Api>(
 	if (!thinking || model.transport === "pi-native") return run(model, context, options);
 	const dbPath = options.thinkingCapabilityDbPath;
 	if (options.disableReasoning || options.forceReasoningOff) {
-		// Off switches are chat-completions encodings.
-		if (!thinking.dialectUnverified || !model.reasoning || model.api !== "openai-completions") {
+		// Off switches are chat-completions encodings. Models with mandatory reasoning
+		// (`requiresEffort` without `suppressWhenOff`) clamp off-requests to their floor
+		// effort instead of sending a disable encoding, so off-switch probing would only
+		// send floor-effort probes (#22021).
+		if (
+			!thinking.dialectUnverified ||
+			!model.reasoning ||
+			model.api !== "openai-completions" ||
+			(thinking.requiresEffort && !thinking.suppressWhenOff)
+		) {
+			if (
+				thinking.requiresEffort &&
+				!thinking.suppressWhenOff &&
+				(thinking.unverified || thinking.dialectUnverified)
+			) {
+				const cached = readThinkingCapability(model, dbPath);
+				return run(cached ? applyThinkingCapability(model, cached) : model, context, options);
+			}
 			return run(model, context, options);
 		}
 		if (!options.disableReasoning) {
