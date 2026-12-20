@@ -87,6 +87,41 @@ describe("LiveCommandController", () => {
 		expect(controller.active).toBe(false);
 	});
 
+	it("ignores a double-tapped or repeated toggle immediately after ending a call, then allows restart after 1 s (#23616)", async () => {
+		let now = 50;
+		vi.spyOn(performance, "now").mockImplementation(() => now);
+		const { ctx } = createContext();
+		const cleanup = Promise.withResolvers<void>();
+		const { controller, created } = stubbed(ctx, index => ({
+			stop: () => (index === 0 ? cleanup.promise : Promise.resolve()),
+		}));
+
+		// Fresh process (near t=0) starts cleanly on the first toggle.
+		await controller.handleCommand();
+		expect(created).toHaveLength(1);
+
+		// End the call; teardown stays pending briefly while a key repeat arrives.
+		const stopping = controller.handleCommand();
+		now = 200;
+		created[0]!.callbacks.onTerminal();
+		const repeatWhileSettling = controller.handleCommand();
+		cleanup.resolve();
+		await Promise.all([stopping, repeatWhileSettling]);
+		await drainUntil(() => !controller.active);
+		expect(created).toHaveLength(1);
+
+		// Another tap 300 ms after hang-up is still suppressed.
+		now = 500;
+		await controller.handleCommand();
+		expect(created).toHaveLength(1);
+
+		// Once the 1 s guard expires, a deliberate toggle dials a new session.
+		now = 1250;
+		await controller.handleCommand();
+		expect(created).toHaveLength(2);
+		expect(controller.active).toBe(true);
+	});
+
 	it("gives an extension session its SDP answer, its events, and one end when `/live` stops it", async () => {
 		const { ctx } = createContext();
 		let ended = false;

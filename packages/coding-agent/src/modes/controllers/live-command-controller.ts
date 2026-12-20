@@ -31,6 +31,8 @@ import { bottomSheetView, firstOfKind } from "./selector-views";
 import { type PowerAssertionHandle, startPowerAssertion } from "../../session/power-assertion-backend";
 
 const ANIMATION_INTERVAL_MS = 80;
+/** A held or double-tapped toggle chord must not dial a new call immediately after hanging up (#23616). */
+const RESTART_GUARD_MS = 1000;
 type LiveSessionFactory = (options: LiveSessionControllerOptions) => LiveSessionController;
 /** A started session, or the connect failure `#finish` has already shown and cleaned up. */
 type LiveStartOutcome = { session: LiveSessionController } | { error: Error };
@@ -59,6 +61,8 @@ export class LiveCommandController {
 
 	#session: LiveSessionController | undefined;
 	#settling: Promise<void> | undefined;
+	/** Monotonic timestamp of the most recent `#finish`; `NEGATIVE_INFINITY` so a fresh process never trips the guard. */
+	#endedAt = Number.NEGATIVE_INFINITY;
 	#visualizer: LiveCallModel | undefined;
 	/** The visualizer in the composer's place; closing it brings the composer back. */
 	#visualizerHandle: OverlayHandle | undefined;
@@ -88,9 +92,10 @@ export class LiveCommandController {
 			await this.stop();
 			return;
 		}
+		if (performance.now() - this.#endedAt < RESTART_GUARD_MS) return;
 		while (this.#settling) await this.#settling;
-		// Another start may have claimed the slot while the previous session finished closing.
-		if (this.#session) return;
+		// Another start may have claimed the slot, or the just-finished session may still be within the restart guard.
+		if (this.#session || performance.now() - this.#endedAt < RESTART_GUARD_MS) return;
 		// A connect failure was already shown; anything else (factory, mounting) propagates.
 		await this.#start(resolveLiveVoice(this.#ctx.settings));
 	}
@@ -341,6 +346,7 @@ export class LiveCommandController {
 	#finish(session: LiveSessionController, error?: Error): void {
 		if (this.#session !== session) return;
 		this.#session = undefined;
+		this.#endedAt = performance.now();
 		this.#releasePowerAssertion();
 		this.#restoreEditor();
 		if (error) {
