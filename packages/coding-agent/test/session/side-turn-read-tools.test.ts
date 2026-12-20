@@ -217,4 +217,53 @@ describe("side turns with read tools", () => {
 		expect(create).not.toHaveBeenCalled();
 		expect(sideRead).not.toHaveBeenCalled();
 	});
+
+	it("strips harness intent field `i` before validating/executing side tools (#23542)", async () => {
+		const sideGlob = vi.fn<AgentTool["execute"]>(async (_id, params) => {
+			if ("i" in (params as Record<string, unknown>)) {
+				throw new Error("GlobTool rejected unexpected argument `i`");
+			}
+			return { content: [{ type: "text", text: "src/index.ts" }] };
+		});
+		const strictGlobTool: AgentTool = {
+			name: "glob",
+			label: "Glob",
+			description: "Find files",
+			parameters: {
+				type: "object",
+				properties: { pattern: { type: "string" } },
+				required: ["pattern"],
+				additionalProperties: false,
+			} as unknown as AgentTool["parameters"],
+			execute: sideGlob,
+		};
+		const { contexts, sideStreamFn } = scripted([
+			{
+				content: [call("g1", "glob", { i: "find entry points", pattern: "src/*.ts" })],
+				stopReason: "toolUse",
+			},
+			{ content: [{ type: "text", text: "Found src/index.ts." }] },
+		]);
+		const { session } = harness.create({
+			tools: [strictGlobTool],
+			config: {
+				sideStreamFn,
+				sideTools: {
+					names: () => ["glob"],
+					create: () => ({ tools: [strictGlobTool], release: () => {} }),
+				},
+			},
+		});
+
+		const result = await session.runEphemeralTurn({
+			promptText: "Where is index?",
+			readTools: { names: ["glob"], maxRounds: 2 },
+		});
+
+		expect(result.replyText).toBe("Found src/index.ts.");
+		expect(sideGlob).toHaveBeenCalledTimes(1);
+		expect(sideGlob.mock.calls[0]![1]).toEqual({ pattern: "src/*.ts" });
+		const [globResult] = toolResults(contexts[1]!);
+		expect(globResult).toMatchObject({ toolCallId: "g1", isError: false, content: [{ text: "src/index.ts" }] });
+	});
 });

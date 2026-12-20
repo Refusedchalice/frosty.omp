@@ -37,6 +37,7 @@ import {
 	type AsideMessage,
 	type BeforeToolCallContext,
 	type BeforeToolCallResult,
+	extractIntent,
 	type QueuedMessagePreparation,
 	type QueuedMessageQueue,
 	resolveTelemetry,
@@ -111,6 +112,7 @@ import {
 } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { presentNarrationAsAnswer } from "@oh-my-pi/pi-ai/utils/narration";
 import { toolWireSchema } from "@oh-my-pi/pi-ai/utils/schema";
+import { schemaDefinesProperty } from "@oh-my-pi/pi-ai/utils/schema/json-schema-validator";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
 import { supportsOutputTokenLimit } from "@oh-my-pi/pi-catalog/compat/output-limits";
 import { requiresNativeTools, requiresToolFreeHistoryForToolOptOut } from "@oh-my-pi/pi-catalog/compat/tools";
@@ -140,7 +142,7 @@ import {
 	withFileLock,
 } from "@oh-my-pi/pi-utils";
 import { writeArchive } from "@oh-my-pi/pi-utils/ar";
-import { flattenRichText, type RichText, type RichTextPart } from "@oh-my-pi/pi-wire";
+import { flattenRichText, INTENT_FIELD, type RichText, type RichTextPart } from "@oh-my-pi/pi-wire";
 import { frameDataBytesBudget, readerIncludesThinking } from "@oh-my-pi/snapcompact";
 import type { AdvisorConfig } from "../advisor/advisor-config-types";
 import {
@@ -17560,9 +17562,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 		try {
 			const context = this.#sideToolContext?.(toolCall);
+			// Side turns show the main session's tool definitions, which inject the harness `i`
+			// intent field; strip it before validation/execution just like the main loop (#23542).
+			const callForExecution =
+				isRecord(call.arguments) && !schemaDefinesProperty(toolWireSchema(tool), INTENT_FIELD)
+					? { ...call, arguments: extractIntent(call.arguments).strippedArgs }
+					: call;
 			const result = await tool.execute(
 				call.id,
-				validateToolCall([tool], call),
+				validateToolCall([tool], callForExecution),
 				// The caller's cancel (Esc on a /btw answer) stops a running call too, not only the next round.
 				callerSignal ? AbortSignal.any([callerSignal, abort.signal]) : abort.signal,
 				undefined,
