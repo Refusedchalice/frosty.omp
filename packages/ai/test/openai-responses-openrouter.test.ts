@@ -423,3 +423,69 @@ describe("OpenRouter Responses reasoning replay after a tool-call turn", () => {
 		if (reasoning.length > 0) expect(items.indexOf(reasoning[0]!)).toBeLessThan(callIndex);
 	});
 });
+
+describe("OpenRouter 402 affordable max_tokens recovery (#9569)", () => {
+	const error402Body = JSON.stringify({
+		error: {
+			code: 402,
+			message:
+				"This request requires more credits, or fewer max_tokens. You requested up to 65536 tokens, but can only afford 30104. To increase, visit https://openrouter.ai/settings/credits and upgrade to a paid account",
+		},
+	});
+
+	it.each(["responses", "chat"] as const)(
+		"retries once on %s with OpenRouter's affordable cap when the initial uncapped request returns 402",
+		async surface => {
+			const model = pseudoModel({ id: "openai/gpt-5.6-luna", reasoning: true, maxTokens: 65_536 });
+			const bodies: Body[] = [];
+			const fetch: FetchImpl = async (_input, init) => {
+				bodies.push(JSON.parse(String(init?.body)) as Body);
+				if (bodies.length === 1) {
+					return new Response(error402Body, { status: 402, headers: { "content-type": "application/json" } });
+				}
+				return surface === "chat"
+					? sse([chatChunk({ content: "ok" }, null), chatChunk({}, "stop")], "data: [DONE]\n\n")
+					: textResponse(["ok"]);
+			};
+			const stream = surfaces[surface] as typeof streamSimple;
+			const { message } = await finish(stream(model, context, { apiKey: "test-key", textToolCalls: true, fetch }));
+			expect(message.stopReason).toBe("stop");
+			expect(bodies).toHaveLength(2);
+			if (surface === "responses") {
+				expect(bodies[0]?.max_output_tokens).toBeUndefined();
+				expect(bodies[1]?.max_output_tokens).toBe(30_104);
+			} else {
+				expect(bodies[0]?.max_tokens).toBeUndefined();
+				expect(bodies[0]?.max_completion_tokens).toBeUndefined();
+				expect(bodies[1]?.max_completion_tokens ?? bodies[1]?.max_tokens).toBe(30_104);
+			}
+		},
+	);
+
+	it("does not retry when OpenRouter reports zero affordable tokens", async () => {
+		const model = pseudoModel({ id: "openai/gpt-5.6-luna", maxTokens: 65_536 });
+		let calls = 0;
+		const fetch: FetchImpl = async () => {
+			calls++;
+			return new Response(
+				JSON.stringify({
+					error: {
+						code: 402,
+						message:
+							"This request requires more credits, or fewer max_tokens. You requested up to 65536 tokens, but can only afford 0.",
+					},
+				}),
+				{ status: 402, headers: { "content-type": "application/json" } },
+			);
+		};
+		await expect(
+			finish(
+				streamOpenAIResponses(model as unknown as Model<"openai-responses">, context, {
+					apiKey: "test-key",
+					fetch,
+				}),
+			),
+		).rejects.toThrow(/can only afford 0/i);
+		expect(calls).toBe(1);
+	});
+});

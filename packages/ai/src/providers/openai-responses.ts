@@ -134,6 +134,7 @@ import {
 	replaysEncryptedReasoning,
 	resolveOpenAICompatPolicy,
 	resolveOpenAIOutputTokenParam,
+	resolveOpenRouterAffordableMaxTokens,
 	resolveOpenAIRequestSetup,
 	resolveOpenAIResponsesOutputClamp,
 	resolveReasoningSummaryOption,
@@ -1107,6 +1108,7 @@ const streamOpenAIResponsesOnce = (
 			let activeStrictToolsApplied = builtParams.strictToolsApplied;
 			let forceDisableStrictTools = false;
 			let encryptedReasoningRetryAvailable = true;
+			let openRouterAffordableRetryUsed = false;
 			// The server refused a replayed encrypted reasoning blob (key rotation,
 			// another credential): resending fails the same way, so rebuild the full
 			// transcript once without any earlier blob. Text, tool calls and results stay.
@@ -1165,6 +1167,30 @@ const streamOpenAIResponsesOnce = (
 							break;
 						} catch (error) {
 							const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
+							if (
+								model.compat.isOpenRouterHost &&
+								!openRouterAffordableRetryUsed &&
+								options?.maxHttpAttempts !== 1 &&
+								!requestSignal.aborted
+							) {
+								const currentMax =
+									typeof chained.params.max_output_tokens === "number"
+										? chained.params.max_output_tokens
+										: undefined;
+								const affordable = resolveOpenRouterAffordableMaxTokens(
+									error,
+									capturedErrorResponse,
+									currentMax,
+									model.maxTokens,
+								);
+								if (affordable !== undefined) {
+									openRouterAffordableRetryUsed = true;
+									chained.params.max_output_tokens = affordable;
+									activeParams.max_output_tokens = affordable;
+									activeRawRequestDump.body = chained.params;
+									continue;
+								}
+							}
 							const reasoningEffortFallback =
 								activeReasoningEffortFallbackKey && activeRequestParams && !requestSignal.aborted
 									? resolveOpenAIReasoningEffortFallback(error, capturedErrorResponse, activeRequestParams, {

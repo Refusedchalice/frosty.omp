@@ -150,6 +150,7 @@ import {
 	resolveOpenAICompatPolicy,
 	resolveOpenAICompletionsOutputClamp,
 	resolveOpenAIOutputTokenParam,
+	resolveOpenRouterAffordableMaxTokens,
 	resolveOpenAIRequestSetup,
 	shouldDropAutoToolChoiceForReasoning,
 	shouldRetryWithoutStrictTools,
@@ -1018,9 +1019,16 @@ const streamOpenAICompletionsOnce = (
 			const completionsUrl = query
 				? `${trimmedBaseUrl}/chat/completions?${new URLSearchParams(query)}`
 				: `${trimmedBaseUrl}/chat/completions`;
-			const createCompletionsStream = async (toolStrictModeOverride?: ToolStrictModeOverride) => {
+			const createCompletionsStream = async (
+				toolStrictModeOverride?: ToolStrictModeOverride,
+				maxTokensOverride?: number,
+			) => {
 				const effectiveToolStrictModeOverride = disableStrictTools ? "none" : toolStrictModeOverride;
-				const builtParams = buildParams(model, context, options, effectiveToolStrictModeOverride);
+				const effectiveOptions =
+					maxTokensOverride !== undefined
+						? { ...options, maxTokens: maxTokensOverride, maxTokensExplicit: true }
+						: options;
+				const builtParams = buildParams(model, context, effectiveOptions, effectiveToolStrictModeOverride);
 				appliedStrictTools = builtParams.strictToolsApplied;
 				reasoningOpaqueReplay = builtParams.reasoningOpaqueReplay;
 				encryptedReasoningTrace = builtParams.encryptedReasoningTrace;
@@ -1107,64 +1115,91 @@ const streamOpenAICompletionsOnce = (
 			// for the usage parser.
 			let responseHeaders: Headers | undefined;
 			let openaiStream: AsyncIterable<ChatCompletionChunk>;
+			let openRouterAffordableRetryUsed = false;
 			try {
 				openaiStream = await createCompletionsStream();
 			} catch (error) {
 				const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
-				// A caller disable with a retained effort preference is still an
-				// explicit disable: without this, a fieldless rejection of the
-				// resulting `none` resolves to a delete-effort retry that gets
-				// cached and strips later enabled turns.
-				const isExplicitDisable = options?.disableReasoning === true;
-				const reasoningEffortFallback =
-					activeReasoningEffortFallbackKey && activeRequestParams && !requestSignal.aborted
-						? resolveOpenAIReasoningEffortFallback(error, capturedErrorResponse, activeRequestParams, {
-								explicitDisable: isExplicitDisable,
-							})
+				// OpenRouter omits default output caps to preserve routing, so a low-balance account
+				// can hit 402 ("You requested up to 65536 tokens, but can only afford N"); retry once
+				// with OpenRouter's stated affordable cap (#9569).
+				const currentMaxTokens =
+					typeof activeRequestParams?.max_completion_tokens === "number"
+						? activeRequestParams.max_completion_tokens
+						: typeof activeRequestParams?.max_tokens === "number"
+							? activeRequestParams.max_tokens
+							: undefined;
+				const affordableMaxTokens =
+					model.compat.isOpenRouterHost &&
+					!openRouterAffordableRetryUsed &&
+					options?.maxHttpAttempts !== 1 &&
+					!requestSignal.aborted
+						? resolveOpenRouterAffordableMaxTokens(
+								error,
+								capturedErrorResponse,
+								currentMaxTokens,
+								model.maxTokens,
+							)
 						: undefined;
-				if (reasoningEffortFallback !== undefined && activeReasoningEffortFallbackKey) {
-					const retryMarker = `${activeReasoningEffortFallbackKey}:${String(reasoningEffortFallback)}`;
-					if (attemptedReasoningEffortFallbacks.has(retryMarker)) throw error;
-					attemptedReasoningEffortFallbacks.add(retryMarker);
-					requestReasoningEffortFallbacks.set(activeReasoningEffortFallbackKey, reasoningEffortFallback);
-					openaiStream = await createCompletionsStream();
-					// Explicit-disable fallbacks stay per-request so a reasoning-off
-					// side request cannot downgrade later normal turns sharing
-					// the session state.
-					if (!isExplicitDisable) {
-						rememberOpenAIReasoningEffortFallback(
-							providerSessionState,
-							activeReasoningEffortFallbackKey,
-							reasoningEffortFallback,
-						);
-					}
-				} else if (
-					model.compat.retryWithoutStrictOnGrammarError &&
-					!disableStrictTools &&
-					isCompiledGrammarTooLargeStrictError(error, capturedErrorResponse)
-				) {
-					if (disableStrictToolsForScope(providerSessionState, strictToolsScope)) {
-						reportProviderLatch(options, model, "strict-tools");
-					}
-					disableStrictTools = true;
-					openaiStream = await createCompletionsStream("none");
+				if (affordableMaxTokens !== undefined) {
+					openRouterAffordableRetryUsed = true;
+					openaiStream = await createCompletionsStream(undefined, affordableMaxTokens);
 				} else {
-					if (
-						!shouldRetryWithoutStrictTools(error, capturedErrorResponse, {
-							model,
-							strictToolsApplied: appliedStrictTools,
-							tools: context.tools,
-						})
+					// A caller disable with a retained effort preference is still an
+					// explicit disable: without this, a fieldless rejection of the
+					// resulting `none` resolves to a delete-effort retry that gets
+					// cached and strips later enabled turns.
+					const isExplicitDisable = options?.disableReasoning === true;
+					const reasoningEffortFallback =
+						activeReasoningEffortFallbackKey && activeRequestParams && !requestSignal.aborted
+							? resolveOpenAIReasoningEffortFallback(error, capturedErrorResponse, activeRequestParams, {
+									explicitDisable: isExplicitDisable,
+								})
+							: undefined;
+					if (reasoningEffortFallback !== undefined && activeReasoningEffortFallbackKey) {
+						const retryMarker = `${activeReasoningEffortFallbackKey}:${String(reasoningEffortFallback)}`;
+						if (attemptedReasoningEffortFallbacks.has(retryMarker)) throw error;
+						attemptedReasoningEffortFallbacks.add(retryMarker);
+						requestReasoningEffortFallbacks.set(activeReasoningEffortFallbackKey, reasoningEffortFallback);
+						openaiStream = await createCompletionsStream();
+						// Explicit-disable fallbacks stay per-request so a reasoning-off
+						// side request cannot downgrade later normal turns sharing
+						// the session state.
+						if (!isExplicitDisable) {
+							rememberOpenAIReasoningEffortFallback(
+								providerSessionState,
+								activeReasoningEffortFallbackKey,
+								reasoningEffortFallback,
+							);
+						}
+					} else if (
+						model.compat.retryWithoutStrictOnGrammarError &&
+						!disableStrictTools &&
+						isCompiledGrammarTooLargeStrictError(error, capturedErrorResponse)
 					) {
-						throw error;
+						if (disableStrictToolsForScope(providerSessionState, strictToolsScope)) {
+							reportProviderLatch(options, model, "strict-tools");
+						}
+						disableStrictTools = true;
+						openaiStream = await createCompletionsStream("none");
+					} else {
+						if (
+							!shouldRetryWithoutStrictTools(error, capturedErrorResponse, {
+								model,
+								strictToolsApplied: appliedStrictTools,
+								tools: context.tools,
+							})
+						) {
+							throw error;
+						}
+						// Remember the rejection for the rest of the session so every
+						// subsequent request doesn't pay a strict-400 + retry round-trip.
+						if (disableStrictToolsForScope(providerSessionState, strictToolsScope)) {
+							reportProviderLatch(options, model, "strict-tools");
+						}
+						disableStrictTools = true;
+						openaiStream = await createCompletionsStream("none");
 					}
-					// Remember the rejection for the rest of the session so every
-					// subsequent request doesn't pay a strict-400 + retry round-trip.
-					if (disableStrictToolsForScope(providerSessionState, strictToolsScope)) {
-						reportProviderLatch(options, model, "strict-tools");
-					}
-					disableStrictTools = true;
-					openaiStream = await createCompletionsStream("none");
 				}
 			}
 			if (premiumRequestsTotal !== undefined) {

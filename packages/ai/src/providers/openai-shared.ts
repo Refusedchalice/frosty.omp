@@ -859,6 +859,36 @@ export function resolveOpenAIOutputTokenParam(
 	return { field: input.field, value };
 }
 
+const OPENROUTER_AFFORDABLE_TOKENS_RE = /requested\s+up\s+to\s+\d+\s+tokens,\s+but\s+can\s+only\s+afford\s+(\d+)\b/i;
+
+/**
+ * Parse an affordable output-token ceiling from an OpenRouter HTTP 402 credit
+ * pre-flight refusal ("This request requires more credits, or fewer max_tokens.
+ * You requested up to 65536 tokens, but can only afford 30104...").
+ *
+ * Keeps omp's zero-cap OpenRouter default intact on normal turns (preserving
+ * upstream provider routing) while letting low-balance accounts retry once with
+ * the exact output ceiling OpenRouter says they can afford (#9569).
+ */
+export function resolveOpenRouterAffordableMaxTokens(
+	error: unknown,
+	captured: { status?: number; bodyText?: string } | undefined,
+	currentMaxTokens: number | undefined,
+	modelMaxTokens: number | null | undefined,
+): number | undefined {
+	const status = captured?.status ?? AIError.status(error);
+	if (status !== 402) return undefined;
+	const haystack = `${captured?.bodyText ?? ""}\n${error instanceof Error ? error.message : String(error)}`;
+	const match = OPENROUTER_AFFORDABLE_TOKENS_RE.exec(haystack);
+	if (!match) return undefined;
+	const affordable = Number.parseInt(match[1]!, 10);
+	if (!Number.isSafeInteger(affordable) || affordable <= 0) return undefined;
+	const bounded = Math.min(affordable, modelMaxTokens ?? Number.POSITIVE_INFINITY);
+	if (!(bounded > 0)) return undefined;
+	if (currentMaxTokens !== undefined && bounded >= currentMaxTokens) return undefined;
+	return bounded;
+}
+
 export interface OpenAIGatewayRoutingParams {
 	provider?: OpenRouterRouting;
 	providerOptions?: { gateway?: Pick<VercelGatewayRouting, "only" | "order" | "caching"> };
