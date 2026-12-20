@@ -635,6 +635,42 @@ function requireBoolean(value: unknown): boolean {
 
 function requireBytes(value: unknown): Uint8Array {
 	if (value instanceof Uint8Array) return value;
+	// Recover protobuf `bytes` fields after a JSON round-trip (issue #22223):
+	// `JSON.stringify(new Uint8Array(...))` yields `{}` or `{"0": b0, "1": b1, ...}`,
+	// and Buffer JSON yields `{ type: "Buffer", data: number[] }`.
+	if (ArrayBuffer.isView(value)) {
+		return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+	}
+	if (Array.isArray(value)) {
+		const out = new Uint8Array(value.length);
+		for (let i = 0; i < value.length; i++) {
+			const b = value[i];
+			if (typeof b !== "number" || !Number.isInteger(b) || b < 0 || b > 255) {
+				throw new Error("Expected Uint8Array");
+			}
+			out[i] = b;
+		}
+		return out;
+	}
+	if (typeof value === "object" && value !== null) {
+		const record = value as Record<string, unknown>;
+		if (record.type === "Buffer" && Array.isArray(record.data)) {
+			return requireBytes(record.data);
+		}
+		const keys = Object.keys(record);
+		if (keys.length === 0) return new Uint8Array(0);
+		const out = new Uint8Array(keys.length);
+		for (let i = 0; i < keys.length; i++) {
+			const key = String(i);
+			if (!Object.hasOwn(record, key)) throw new Error("Expected Uint8Array");
+			const b = record[key];
+			if (typeof b !== "number" || !Number.isInteger(b) || b < 0 || b > 255) {
+				throw new Error("Expected Uint8Array");
+			}
+			out[i] = b;
+		}
+		return out;
+	}
 	throw new Error("Expected Uint8Array");
 }
 
