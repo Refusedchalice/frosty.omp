@@ -201,13 +201,22 @@ export const mnemopiBackend: MemoryBackend = {
 		// taskDepth > 0). resetMemoryForTests is re-exported identically from core.
 		requireMnemopiCore().resetMemoryForTests();
 		await Bun.sleep(0);
-		await removeDbFiles(getMnemopiScopedDbPaths(config));
-		if (!session?.sessionId || previous?.aliasOf || cfgMemoryBackend.get(session.settings) !== "mnemopi") return;
-		try {
-			await Promise.all([loadMnemopi(), loadMnemopiCore()]);
-			await installMnemopiState(session, config);
-		} catch (error) {
-			logger.warn("Mnemopi: clear rehydrate failed; memory backend inert.", { error: String(error) });
+		const failedRemovals = await removeDbFiles(getMnemopiScopedDbPaths(config));
+		if (session?.sessionId && !previous?.aliasOf && cfgMemoryBackend.get(session.settings) === "mnemopi") {
+			try {
+				await Promise.all([loadMnemopi(), loadMnemopiCore()]);
+				await installMnemopiState(session, config);
+			} catch (error) {
+				logger.warn("Mnemopi: clear rehydrate failed; memory backend inert.", { error: String(error) });
+			}
+		}
+		if (failedRemovals.length > 0) {
+			const formatted = failedRemovals
+				.map(entry => (entry.code ? `${entry.path} (${entry.code})` : entry.path))
+				.join(", ");
+			throw new Error(
+				`Failed to remove locked memory DB file(s): ${formatted}. Close other omp sessions using these memory banks and try again.`,
+			);
 		}
 	},
 
@@ -724,38 +733,66 @@ function getMnemopiSessionStateFromParent(options: MemoryBackendStartOptions): M
 	return parent?.aliasOf ?? parent;
 }
 
+export interface FailedDbFileRemoval {
+	path: string;
+	code?: string;
+}
+
 /**
- * Best-effort removal of a SQLite DB file and its WAL/SHM sidecars.
+ * Remove a SQLite DB file and its WAL/SHM sidecars.
  *
  * Windows keeps `-wal`/`-shm` busy briefly after the DB handle closes, so a
  * single `rm` races with EBUSY/EPERM. Retry a handful of times before giving
- * up; `force: true` already makes "missing" a non-error.
+ * up; `force: true` already makes "missing" a non-error. Returns any files that
+ * still could not be removed so callers never falsely claim memory was cleared (#22755).
  */
-async function removeDbFiles(dbPaths: readonly string[]): Promise<void> {
+export async function removeDbFiles(
+	dbPaths: readonly string[],
+	options?: {
+		removeFile?: (target: string) => Promise<void>;
+		retries?: number;
+		retryDelayMs?: number;
+	},
+): Promise<FailedDbFileRemoval[]> {
+	const failed: FailedDbFileRemoval[] = [];
 	for (const dbPath of dbPaths) {
 		for (const suffix of ["", "-wal", "-shm"]) {
-			await removeWithRetries(`${dbPath}${suffix}`).catch(error => {
-				// `force: true` already makes ENOENT a non-error; anything else
-				// after the full retry window means the DB is genuinely locked and
-				// the user's "Memory cleared" message would be misleading. Log so
-				// the failure is diagnosable without blocking the clear flow.
-				const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+			const target = `${dbPath}${suffix}`;
+			try {
+				await removeWithRetries(target, options);
+			} catch (error) {
+				const code =
+					typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+						? error.code
+						: undefined;
 				if (code !== "ENOENT") {
-					logger.warn("Mnemopi: failed to remove DB file after retries", { path: `${dbPath}${suffix}`, code });
+					logger.warn("Mnemopi: failed to remove DB file after retries", { path: target, code });
+					failed.push({ path: target, code });
 				}
-			});
+			}
 		}
 	}
+	return failed;
 }
 
 const kRemoveRetries = 40;
 const kRemoveRetryDelayMs = 25;
 const kRetryableRemoveErrorCodes = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
 
-async function removeWithRetries(target: string): Promise<void> {
+async function removeWithRetries(
+	target: string,
+	options?: {
+		removeFile?: (target: string) => Promise<void>;
+		retries?: number;
+		retryDelayMs?: number;
+	},
+): Promise<void> {
+	const removeFile = options?.removeFile ?? (p => rm(p, { force: true }));
+	const retries = options?.retries ?? kRemoveRetries;
+	const retryDelayMs = options?.retryDelayMs ?? kRemoveRetryDelayMs;
 	for (let attempt = 0; ; attempt++) {
 		try {
-			await rm(target, { force: true });
+			await removeFile(target);
 			return;
 		} catch (err) {
 			const retryable =
@@ -764,8 +801,8 @@ async function removeWithRetries(target: string): Promise<void> {
 				"code" in err &&
 				typeof err.code === "string" &&
 				kRetryableRemoveErrorCodes.has(err.code);
-			if (!retryable || attempt >= kRemoveRetries) throw err;
-			await Bun.sleep(kRemoveRetryDelayMs);
+			if (!retryable || attempt >= retries) throw err;
+			await Bun.sleep(retryDelayMs);
 		}
 	}
 }
