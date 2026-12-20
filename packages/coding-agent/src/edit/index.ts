@@ -852,6 +852,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		const batch = getLspBatchRequest(context?.toolCall);
 		const resolveCheckoutNotice = createCheckoutNotice(this.session.cwd);
 		const checkoutNotices = new Map<string, string>();
+		let wroteAny = false;
 		let outcome;
 		try {
 			outcome = await editSession.apply(
@@ -863,6 +864,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 						});
 					}
 					const response = await this.#write(request, current, signal);
+					if (!response.error) wroteAny = true;
 					const notice = resolveCheckoutNotice?.({
 						path: request.path,
 						moveTo: request.moveTo,
@@ -886,8 +888,17 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		}
 
 		if (outcome.isError) {
+			let text = outcome.text;
+			if (this.mode === "hashline" && !wroteAny) {
+				// Multi-section hashline edits fail atomically before writing any file; name every dropped section
+				// so the model does not resend only the rejected file and silently lose the others (#22968).
+				const sectionPaths = [...new Set(this.#inspect(params).paths.filter(Boolean))];
+				if (sectionPaths.length > 1 && !text.includes("No file was modified.")) {
+					text = `${text.trimEnd()}\nNo file was modified. Sections not applied: ${sectionPaths.join(", ")}. Resend all of them.`;
+				}
+			}
 			return {
-				content: [{ type: "text", text: outcome.text }],
+				content: [{ type: "text", text }],
 				details: { diff: "", errorKind: outcome.errorKind },
 				isError: true,
 			};
