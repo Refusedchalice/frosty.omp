@@ -156,11 +156,14 @@ export async function collectMcpServerNames(
 	}
 
 	const names = new Set<string>(includeDisabledOnly ? (userConfig.disabledServers ?? []) : []);
+	const disabledServers = new Set(userConfig.disabledServers ?? []);
+	const enabledServers = new Set(userConfig.enabledServers ?? []);
 	for (const config of [userConfig, projectConfig]) {
 		const servers = config.mcpServers ?? {};
 		for (const name in servers) {
 			const server = servers[name];
-			if (server && (includeDisabledConfigured || server.enabled !== false)) names.add(name);
+			const effectivelyEnabled = !disabledServers.has(name) && (server?.enabled !== false || enabledServers.has(name));
+			if (server && (includeDisabledConfigured || effectivelyEnabled)) names.add(name);
 		}
 	}
 	if (ctx.mcpManager) {
@@ -694,6 +697,7 @@ export class MCPCommandController {
 		];
 		const configServerNames = new Set(configured.flatMap(c => Object.keys(c.servers)));
 		const disabledServerNames = new Set(userConfig.disabledServers ?? []);
+		const enabledServerNames = new Set(userConfig.enabledServers ?? []);
 
 		const manager = this.#ctx.mcpManager;
 		// Servers `o2ctl mcp mount` connected for this process
@@ -739,7 +743,10 @@ export class MCPCommandController {
 
 		for (const { label, path, servers } of configured) {
 			const rows = Object.entries(servers).map(([name, config]) => {
-				const status = config.enabled === false ? fg("warning", " ◌ inactive") : statusOf(name);
+				// Apply the same user override precedence as MCP discovery (#23373):
+				// disabledServers wins, then user enabledServers overrides `enabled: false`.
+				const enabled = !disabledServerNames.has(name) && (config.enabled !== false || enabledServerNames.has(name));
+				const status = !enabled ? fg("warning", " ◌ inactive") : statusOf(name);
 				return `  ${fg("accent", name)}${status} ${fg("dim", `[${config.type ?? "stdio"}]`)}`;
 			});
 			section(label, ` (${shortenPath(path)}):`, rows);
