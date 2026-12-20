@@ -143,7 +143,7 @@ function opaqueReplayPolicy(model: TokenizerModel | null | undefined): "none" | 
 
 /** Only these blocks can change price when the compaction floor excludes encrypted reasoning. */
 function reasoningPayload(message: AgentMessage): "none" | "encrypted" | "opaque" {
-	if (message.role !== "assistant") return "none";
+	if (message.role !== "assistant" || !Array.isArray(message.content)) return "none";
 	let encrypted = false;
 	for (const block of message.content) {
 		if (block.type === "thinking" && block.thinkingSignature) {
@@ -596,13 +596,14 @@ export class Tokenizer {
 		excludeEncryptedReasoning: boolean,
 		latestTurn: boolean,
 	): number {
+		const contentBlocks = Array.isArray(message.content) ? message.content : [];
 		const invalidStop = message.stopReason === "aborted" || message.stopReason === "error";
 		const keepsLatestSignatures = latestTurn && message.api === "anthropic-messages";
 		const abandonedToolUse =
 			!keepsLatestSignatures &&
 			!invalidStop &&
 			message.stopReason !== "toolUse" &&
-			message.content.some(block => block.type === "toolCall");
+			contentBlocks.some(block => block.type === "toolCall");
 		const replaysOpaque =
 			(this.#opaqueReplayPolicy === "always" ||
 				(!excludeEncryptedReasoning && this.#opaqueReplayPolicy === "optional")) &&
@@ -611,7 +612,7 @@ export class Tokenizer {
 		const opaqueReplay = replaysOpaque ? getReasoningOpaqueReplay(message, this.#reasoningReader, true) : undefined;
 		const extraTokens = opaqueReplay?.text ? this.countTokens(opaqueReplay.text) : 0;
 		const adjustedContent: AssistantMessage["content"] = [];
-		for (const block of message.content) {
+		for (const block of contentBlocks) {
 			if (block.type !== "thinking") {
 				adjustedContent.push(block);
 				continue;
