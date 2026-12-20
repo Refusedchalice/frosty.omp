@@ -617,6 +617,7 @@ const streamOllamaOnce = (
 					},
 					body: JSON.stringify(body),
 					signal: watchdog.signal,
+					maxDelayMs: options.maxRetryDelayMs,
 					defaultDelayMs: OLLAMA_RETRY_DELAYS_MS,
 					shouldRetryResponse: shouldRetryOllamaResponse,
 					fetch: options.fetch,
