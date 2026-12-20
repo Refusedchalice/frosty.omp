@@ -164,5 +164,61 @@ describe("credential pins", () => {
 		expect(entries).toHaveLength(1);
 		const identity = storage.oauth.identity("anthropic", sessionId);
 		expect(manager.getCredentialPins().get("anthropic")?.hash).toBe(credentialPinHash("anthropic", identity!));
+		expect(manager.getCredentialPins().get("anthropic")?.explicit).toBe(true);
+	});
+
+	test("persists explicit /session pins across reload and restores them as explicit even when cold (#23192)", async () => {
+		const manager = SessionManager.create(tempDir.path(), tempDir.path());
+		const sessionId = manager.getSessionId();
+		const accounts = storage.oauth.accounts("anthropic", sessionId);
+		const accountB = accounts.find(account => account.accountId === "account-b")!;
+		manager.appendMessage({ role: "user", content: "hello", timestamp: Date.now() });
+		manager.appendMessage(assistantMessage("anthropic", Date.now()));
+
+		// First record as an automatic affinity (backdated 2 hours — cold).
+		const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+		storage.sessions.pin("anthropic", sessionId, accountB.credentialId, { restoredAtMs: twoHoursAgo });
+		recordCredentialPin(storage, manager, sessionId, "anthropic");
+		expect(manager.getCredentialPins().get("anthropic")?.explicit).toBe(false);
+
+		// Upgrading the same account to an explicit /session pin writes a new explicit entry.
+		storage.sessions.pin("anthropic", sessionId, accountB.credentialId);
+		recordCredentialPin(storage, manager, sessionId, "anthropic");
+		expect(manager.getCredentialPins().get("anthropic")?.explicit).toBe(true);
+		await manager.flush();
+
+		// Reopening in a fresh auth store restores the pin as explicit even after a long idle gap.
+		const freshStore = new SqliteAuthCredentialStore(new Database(":memory:"));
+		await freshStore.saveOAuth("anthropic", mintOAuthCredential("a"));
+		await freshStore.saveOAuth("anthropic", mintOAuthCredential("b"));
+		const freshStorage = new AuthStorage(freshStore);
+		await freshStorage.credentials.reload();
+
+		const reopened = await SessionManager.open(manager.getSessionFile()!);
+		const pin = reopened.getCredentialPins().get("anthropic");
+		expect(pin?.explicit).toBe(true);
+
+		seedCredentialPins(freshStorage, reopened, reopened.getSessionId());
+		expect(freshStorage.sessions.sticky?.("anthropic", reopened.getSessionId())?.explicit).toBe(true);
+		const active = freshStorage.oauth.accounts("anthropic", reopened.getSessionId()).find(a => a.active);
+		expect(active?.accountId).toBe("account-b");
+	});
+
+	test("explicit pin carries across provider session id rotation while automatic affinity drops (#23192)", () => {
+		const oldSid = "session-before-clear";
+		const newSid = "session-after-clear";
+		const accounts = storage.oauth.accounts("anthropic", oldSid);
+		const accountB = accounts.find(account => account.accountId === "account-b")!;
+
+		// Automatic pin does not survive explicit-only inherit (models /clear).
+		storage.sessions.pin("anthropic", oldSid, accountB.credentialId, { restoredAtMs: Date.now() });
+		storage.sessions.inherit(oldSid, newSid, (_provider, explicit) => explicit);
+		expect(storage.sessions.sticky?.("anthropic", newSid)).toBeUndefined();
+
+		// Explicit /session pin DOES survive explicit-only inherit.
+		storage.sessions.pin("anthropic", oldSid, accountB.credentialId);
+		storage.sessions.inherit(oldSid, newSid, (_provider, explicit) => explicit);
+		expect(storage.sessions.sticky?.("anthropic", newSid)?.explicit).toBe(true);
+		expect(storage.oauth.accounts("anthropic", newSid).find(a => a.active)?.accountId).toBe("account-b");
 	});
 });

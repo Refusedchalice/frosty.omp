@@ -8577,7 +8577,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 * (login/logout, token refresh that surfaces a new account UUID) without
 	 * needing to re-call `#syncAgentSessionId()` on every such event.
 	 */
-	#syncAgentSessionId(sessionId?: string, notifyChange = true): void {
+	#syncAgentSessionId(sessionId?: string, notifyChange = true, carryExplicitPinsFrom?: string): void {
 		const currentSessionId = this.sessionManager.getSessionId();
 		if (this.#observedSessionId === undefined) {
 			this.#observedSessionId = currentSessionId;
@@ -8599,10 +8599,17 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// Restore the session's recorded provider accounts before the first
 		// request routes: sticky rows are process-local under a remote auth
 		// broker, and losing them re-ranks onto a different account, cold-missing
-		// the account-scoped prompt cache. Skipped for fresh provider sessions —
-		// those explicitly want new routing identity.
+		// the account-scoped prompt cache. Fresh provider sessions want new
+		// automatic routing identity, but explicit `/session pin` choices belong
+		// to the user's session and carry across `/clear` and `/fresh`.
 		if (!this.#freshProviderSessionId) {
 			seedCredentialPins(this.#modelRegistry.authStorage, this.sessionManager, sid);
+		} else if (carryExplicitPinsFrom && carryExplicitPinsFrom !== sid) {
+			this.#modelRegistry.authStorage.sessions.inherit?.(
+				carryExplicitPinsFrom,
+				sid,
+				(_provider, explicit) => explicit,
+			);
 		}
 		// Keep every live advisor's provider identity in lockstep with the primary's
 		// across every session-boundary transition — including branch paths that
@@ -9141,7 +9148,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#closeAllProviderSessions("fresh session");
 		this.#maintenance.cancelSpeculation();
 		this.#freshProviderSessionId = Bun.randomUUIDv7();
-		this.#syncAgentSessionId();
+		this.#syncAgentSessionId(undefined, true, previousSessionId);
 		this.#memory.rekeyForCurrentSessionId();
 		this.#restartHeads();
 		return {
@@ -9229,9 +9236,10 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// Rotate provider-side session state so a provider that keeps conversation
 		// history server-side starts a brand-new exchange rather than resuming the
 		// context we just dropped (mirrors freshSession()).
+		const previousProviderSessionId = this.sessionId;
 		this.#closeAllProviderSessions("reset context");
 		this.#freshProviderSessionId = Bun.randomUUIDv7();
-		this.#syncAgentSessionId();
+		this.#syncAgentSessionId(undefined, true, previousProviderSessionId);
 		this.#memory.rekeyForCurrentSessionId();
 		this.#restartHeads();
 
@@ -19242,7 +19250,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	pinCurrentProviderOAuthAccount(credentialId: number): boolean {
 		const provider = this.model?.provider;
 		if (!provider || this.isStreaming) return false;
-		return this.#modelRegistry.authStorage.sessions.pin(provider, this.sessionId, credentialId);
+		const pinned = this.#modelRegistry.authStorage.sessions.pin(provider, this.sessionId, credentialId);
+		if (pinned) {
+			recordCredentialPin(this.#modelRegistry.authStorage, this.sessionManager, this.sessionId, provider, {
+				explicit: true,
+			});
+		}
+		return pinned;
 	}
 
 	/**
@@ -19256,7 +19270,14 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		const sessions = this.#modelRegistry.authStorage.sessions;
 		// Seams without the read-only sticky view cannot tell a pin from warm affinity; release whatever is held.
 		if (sessions.sticky && sessions.sticky(provider, this.sessionId)?.explicit !== true) return false;
-		return sessions.release(provider, this.sessionId);
+		const released = sessions.release(provider, this.sessionId);
+		if (released) {
+			const current = this.sessionManager.getCredentialPins().get(provider);
+			if (current?.explicit) {
+				this.sessionManager.appendCredentialPin(provider, current.hash);
+			}
+		}
+		return released;
 	}
 
 	/**

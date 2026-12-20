@@ -5065,12 +5065,13 @@ export class SessionManager {
 	}
 
 	/** Append a credential pin recording which OAuth account served `provider`. */
-	appendCredentialPin(provider: string, hash: string): string {
+	appendCredentialPin(provider: string, hash: string, options?: { explicit?: boolean }): string {
 		const entry: CredentialPinEntry = {
 			type: "credential_pin",
 			...this.#freshEntryFields(),
 			provider,
 			hash,
+			...(options?.explicit ? { explicit: true } : {}),
 		};
 		this.#recordEntry(entry);
 		return entry.id;
@@ -5080,17 +5081,22 @@ export class SessionManager {
 	 * Latest credential pin per provider on the current branch (root → leaf),
 	 * with the effective last-use time of the pinned account.
 	 *
-	 * Pins are appended only when the serving account *changes*, so a long
-	 * session on one account carries a single old pin entry. Any assistant turn
-	 * for the same provider after that pin was necessarily served by the pinned
-	 * account, so its timestamp advances `lastUsedAt` — a resume seconds after
-	 * the last turn seeds a warm sticky instead of a stale one.
+	 * Pins are appended only when the serving account *changes* (or its
+	 * explicit `/session pin` status changes), so a long session on one account
+	 * carries a single old pin entry. Any assistant turn for the same provider
+	 * after that pin was necessarily served by the pinned account, so its
+	 * timestamp advances `lastUsedAt` — a resume seconds after the last turn
+	 * seeds a warm sticky instead of a stale one.
 	 */
-	getCredentialPins(): Map<string, { hash: string; lastUsedAt: number }> {
-		const pins = new Map<string, { hash: string; lastUsedAt: number }>();
+	getCredentialPins(): Map<string, { hash: string; lastUsedAt: number; explicit: boolean }> {
+		const pins = new Map<string, { hash: string; lastUsedAt: number; explicit: boolean }>();
 		for (const entry of this.getBranch()) {
 			if (entry.type === "credential_pin") {
-				pins.set(entry.provider, { hash: entry.hash, lastUsedAt: new Date(entry.timestamp).getTime() });
+				pins.set(entry.provider, {
+					hash: entry.hash,
+					lastUsedAt: new Date(entry.timestamp).getTime(),
+					explicit: entry.explicit === true,
+				});
 			} else if (entry.type === "message" && entry.message.role === "assistant") {
 				const pin = pins.get(entry.message.provider);
 				if (pin) pin.lastUsedAt = Math.max(pin.lastUsedAt, entry.message.timestamp);

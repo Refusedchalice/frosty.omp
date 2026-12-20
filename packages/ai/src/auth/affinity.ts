@@ -396,12 +396,19 @@ export class SessionAffinity implements SessionsApi {
 	 * user pin: ranking and account reserve never evict it; hard unavailability
 	 * and auth retry may still route around it.
 	 *
-	 * `options.restoredAtMs` instead restores an automatic affinity recorded by a
-	 * persisted session, backdated to its last use, so it keeps the provider's
-	 * warm-window semantics: a resume inside the prompt-cache TTL reuses the
-	 * account, a stale resume re-ranks.
+	 * `options.restoredAtMs` backdates the sticky to its last use. Unless
+	 * `options.explicit` is true, restoring with `restoredAtMs` records an
+	 * automatic affinity that keeps the provider's warm-window semantics: a
+	 * resume inside the prompt-cache TTL reuses the account, a stale resume
+	 * re-ranks. Passing `{ restoredAtMs, explicit: true }` restores a persisted
+	 * explicit `/session pin` while preserving its recorded last-use timestamp.
 	 */
-	pin(provider: string, sessionId: string, credentialId: number, options?: { restoredAtMs?: number }): boolean {
+	pin(
+		provider: string,
+		sessionId: string,
+		credentialId: number,
+		options?: { restoredAtMs?: number; explicit?: boolean },
+	): boolean {
 		if (!sessionId || this.#overrides.suppressesOAuth(provider, this.isRestricted(provider, sessionId))) {
 			return false;
 		}
@@ -410,7 +417,8 @@ export class SessionAffinity implements SessionsApi {
 		const target = stored[index];
 		if (target?.credential.type !== "oauth" || !this.allows(provider, sessionId, target.credential)) return false;
 		const restoredAtMs = options?.restoredAtMs;
-		this.record(provider, sessionId, "oauth", index, restoredAtMs, restoredAtMs === undefined);
+		const explicit = options?.explicit ?? restoredAtMs === undefined;
+		this.record(provider, sessionId, "oauth", index, restoredAtMs, explicit);
 		return true;
 	}
 

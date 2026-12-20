@@ -234,7 +234,12 @@ export type AuthStorageProtocol = {
 	>;
 
 	"sessions.pin": RpcMethod<
-		[provider: string, sessionId: string, credentialId: number, options?: { restoredAtMs?: number }],
+		[
+			provider: string,
+			sessionId: string,
+			credentialId: number,
+			options?: { restoredAtMs?: number; explicit?: boolean },
+		],
 		boolean
 	>;
 	"sessions.inherit": RpcMethod<

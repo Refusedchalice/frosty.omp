@@ -458,6 +458,8 @@ export interface CredentialPinEntry extends SessionEntryBase {
 	provider: string;
 	/** `credentialPinHash()` of the serving account's identity + scope tuple. */
 	hash: string;
+	/** True when the user explicitly chose this account via `/session pin`. */
+	explicit?: boolean;
 }
 
 /**

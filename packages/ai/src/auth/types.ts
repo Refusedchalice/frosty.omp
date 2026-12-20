@@ -1338,7 +1338,12 @@ export interface SessionsApi {
 	 * warm-window semantics: a resume inside the prompt-cache TTL reuses the
 	 * account, a stale resume re-ranks.
 	 */
-	pin(provider: string, sessionId: string, credentialId: number, options?: { restoredAtMs?: number }): boolean;
+	pin(
+		provider: string,
+		sessionId: string,
+		credentialId: number,
+		options?: { restoredAtMs?: number; explicit?: boolean },
+	): boolean;
 	/**
 	 * Copy stored credential affinities from one live session to another.
 	 *

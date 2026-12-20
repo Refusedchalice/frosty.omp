@@ -65,12 +65,19 @@ export function recordCredentialPin(
 	sessionManager: SessionManager,
 	sessionId: string,
 	provider: string,
+	options?: { explicit?: boolean },
 ): void {
 	const identity = authStorage.oauth.identity(provider, sessionId);
 	if (!identity) return;
 	const hash = credentialPinHash(provider, identity);
-	if (!hash || sessionManager.getCredentialPins().get(provider)?.hash === hash) return;
-	sessionManager.appendCredentialPin(provider, hash);
+	if (!hash) return;
+	const current = sessionManager.getCredentialPins().get(provider);
+	const sticky = authStorage.sessions.sticky?.(provider, sessionId);
+	const explicit =
+		options?.explicit ??
+		(authStorage.sessions.sticky ? sticky?.explicit === true : current?.hash === hash && current.explicit === true);
+	if (current?.hash === hash && current.explicit === explicit) return;
+	sessionManager.appendCredentialPin(provider, hash, explicit ? { explicit: true } : undefined);
 }
 
 /**
@@ -80,8 +87,9 @@ export function recordCredentialPin(
  * branch/session switches must not clobber fresher routing). A sticky for the
  * same account whose last use predates the pin is advanced to the pin's time:
  * the persisted sticky is written lazily, so the session file can be newer.
- * Seeds with the session's effective last-use time so stale resumes still fall
- * through to usage ranking.
+ * Automatic pins seed with the session's effective last-use time so stale
+ * resumes still fall through to usage ranking; explicit `/session pin` entries
+ * restore as explicit so they survive cold resumes and idle timeouts.
  */
 export function seedCredentialPins(authStorage: AuthStorage, sessionManager: SessionManager, sessionId: string): void {
 	for (const [provider, pin] of sessionManager.getCredentialPins()) {
@@ -90,9 +98,13 @@ export function seedCredentialPins(authStorage: AuthStorage, sessionManager: Ses
 		const match = accounts.find(account => credentialPinHash(provider, account) === pin.hash);
 		if (!match) continue;
 		const active = accounts.find(account => account.active);
-		if (active && (active !== match || (active.lastUsedAtMs ?? 0) >= pin.lastUsedAt)) continue;
+		const activeSticky = authStorage.sessions.sticky?.(provider, sessionId);
+		const upgradesExplicit = pin.explicit && active === match && activeSticky?.explicit !== true;
+		if (active && !upgradesExplicit && (active !== match || (active.lastUsedAtMs ?? 0) >= pin.lastUsedAt)) continue;
+		const restoredAtMs = active === match ? Math.max(pin.lastUsedAt, active.lastUsedAtMs ?? 0) : pin.lastUsedAt;
 		authStorage.sessions.pin(provider, sessionId, match.credentialId, {
-			restoredAtMs: pin.lastUsedAt,
+			restoredAtMs,
+			...(pin.explicit ? { explicit: true } : {}),
 		});
 	}
 }
