@@ -4757,11 +4757,13 @@ function encodeAnthropicMessages(
 						continue;
 					}
 					if (block.thinking.trim().length === 0) continue;
-					// Unsigned beside signed thinking is the turn's own reasoning: always text.
+					// Unsigned thinking beside signed thinking cannot replay natively with an
+					// empty signature: demote it to text, count it in `demotedReasoningBlocks`,
+					// and omit it under `omitDemotedReasoning` so refusal recovery can strip it.
 					if (!hasSignedThinking && model.compat.replayUnsignedThinking) {
 						blocks.push({ type: "thinking", thinking: block.thinking.toWellFormed(), signature: "" });
-					} else if (hasSignedThinking || !opts?.omitDemotedReasoning) {
-						if (!hasSignedThinking) demotedReasoningBlocks++;
+					} else if (!opts?.omitDemotedReasoning) {
+						demotedReasoningBlocks++;
 						blocks.push({ type: "text", text: renderDemotedThinking(model.id, block.thinking) });
 					}
 				} else if (block.type === "redactedThinking") {

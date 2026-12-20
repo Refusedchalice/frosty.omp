@@ -1173,7 +1173,61 @@ describe("anthropic stream envelope handling", () => {
 				expect(sent).toContain(kept);
 			}
 			expect(result.stopReason).toBe("error");
-			expect(result.demotedReasoningBlocks).toBeUndefined();
+			// The unsigned block beside Opus's signed thinking was demoted to text, so refusal
+			// recovery can recognize and strip it with `omitDemotedReasoning`.
+			expect(result.demotedReasoningBlocks).toBe(1);
+		});
+
+		it("counts unsigned thinking beside signed thinking as demoted and omits it under omitDemotedReasoning", async () => {
+			// Custom non-signing proxy that failed over mid-stream: block 0 is an abandoned
+			// unsigned thinking block ahead of block 1's signed thinking in the same turn.
+			const proxyModel = withCompat(
+				{ signingEndpoint: false, replayUnsignedThinking: true },
+				{ provider: "custom-proxy", id: "claude-opus-4-8", baseUrl: "https://proxy.example/anthropic" },
+			);
+			const failoverContext: Context = {
+				messages: [
+					{ role: "user", content: "Inspect fixture.txt", timestamp: 0 },
+					assistant(
+						"anthropic-messages",
+						"custom-proxy",
+						"claude-opus-4-8",
+						[
+							{ type: "thinking", thinking: "ABANDONED_THINKING_7341" },
+							{
+								type: "thinking",
+								thinking: "COMPLETED_THINKING_9256",
+								thinkingSignature: "fixture-completed-signature-9256",
+							},
+							{ type: "text", text: "Checking the file." },
+							{ type: "toolCall", id: "toolu_fixture_5128", name: "read", arguments: { path: "fixture.txt" } },
+						],
+						"toolUse",
+					),
+					resultOf("toolu_fixture_5128", "fixture contents"),
+				],
+			};
+
+			const first = refusingClient();
+			const firstResult = await streamAnthropic(proxyModel, failoverContext, { client: first.client }).result();
+			const firstSent = sentBody(first.calls);
+			expect(firstSent).toContain("ABANDONED_THINKING_7341");
+			expect(firstSent).toContain("COMPLETED_THINKING_9256");
+			expect(firstSent).toContain("Checking the file.");
+			expect(firstResult.stopReason).toBe("error");
+			expect(firstResult.demotedReasoningBlocks).toBe(1);
+
+			const retry = refusingClient();
+			const retryResult = await streamAnthropic(proxyModel, failoverContext, {
+				client: retry.client,
+				omitDemotedReasoning: true,
+			}).result();
+			const retrySent = sentBody(retry.calls);
+			expect(retrySent).not.toContain("ABANDONED_THINKING_7341");
+			expect(retrySent).toContain("COMPLETED_THINKING_9256");
+			expect(retrySent).toContain("Checking the file.");
+			expect(retrySent).toContain("toolu_fixture_5128");
+			expect(retryResult.demotedReasoningBlocks).toBeUndefined();
 		});
 
 		it("omits structured reasoning a Codex model wrote as <think> text", async () => {
