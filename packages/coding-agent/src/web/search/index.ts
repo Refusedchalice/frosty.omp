@@ -398,6 +398,11 @@ async function executeSearch(
 	 * `failures`, so an engine that answers later names them in its fallback note.
 	 */
 	const scopeMisses: { provider: SearchProvider; error: SearchProviderError }[] = [];
+	/**
+	 * Engines that answered cleanly with no results (not a transport or API error).
+	 * Tracked separately so an all-empty search reports "No results" rather than a provider failure.
+	 */
+	const emptyResponses: { provider: SearchProvider; error: SearchProviderError }[] = [];
 	// The tool result holds the text; this is the only place a search's tokens reach session totals.
 	const journal = journalCompletion(options.usageLedger, { purpose: "web-search", usageOnly: true });
 	for (const candidate of expanded) {
@@ -536,7 +541,13 @@ async function executeSearch(
 			}
 
 			if (!hasRenderableSearchContent(finalResponse)) {
-				throw new SearchProviderError(provider.id, `${provider.label} returned no renderable search content.`, 204);
+				const empty = {
+					provider,
+					error: new SearchProviderError(provider.id, `${provider.label} returned no results.`, 204),
+				};
+				failures.push(empty);
+				emptyResponses.push(empty);
+				continue;
 			}
 
 			const failed = failureDetails(failures);
@@ -570,6 +581,21 @@ async function executeSearch(
 			`No results from ${searched} matched \`${scope.label}\`.`,
 		].join("\n");
 		const response: SearchResponse = { provider: scopeMisses[0]!.provider.id, sources: [] };
+		return {
+			content: [{ type: "text" as const, text }],
+			details: failed.length > 0 ? { response, failures: failed } : { response },
+		};
+	}
+
+	if (emptyResponses.length > 0) {
+		// At least one search engine answered normally with zero hits: an empty result, not a provider error.
+		const searched = emptyResponses.map(empty => empty.provider.label).join(", ");
+		const failed = failureDetails(failures.filter(failure => !emptyResponses.some(empty => empty === failure)));
+		const text = [
+			...fallbackNotes(failed, { label: searched }).map(note => `Note: ${note}`),
+			`No results found from ${searched}.`,
+		].join("\n");
+		const response: SearchResponse = { provider: emptyResponses[0]!.provider.id, sources: [] };
 		return {
 			content: [{ type: "text" as const, text }],
 			details: failed.length > 0 ? { response, failures: failed } : { response },

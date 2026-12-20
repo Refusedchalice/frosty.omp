@@ -8,11 +8,11 @@ import { type ApiKey, type AuthStorage, type FetchImpl, getEnvApiKey, withAuth }
 import type { SearchResponse, SearchSource } from "../types";
 import { SearchProviderError } from "../../../web/search/types";
 import type { QuerySyntax, StructuredQuery } from "../query";
-import { formatQuery, GOOGLE_QUERY_SYNTAX, parseSearchQuery } from "../query";
+import { formatQuery, GOOGLE_QUERY_SYNTAX, parseSearchQuery, scopeConstraints } from "../query";
 import { clampNumResults, dateToAgeSeconds } from "../utils";
 import type { SearchParams } from "./base";
 import { SearchProvider } from "./base";
-import { classifyProviderHttpError, readLimitedText, withHardTimeout } from "./utils";
+import { classifyProviderHttpError, readLimitedText, siteHosts, withHardTimeout } from "./utils";
 
 const BRAVE_SEARCH_URL = "https://api.search.brave.com/res/v1/web/search";
 const DEFAULT_NUM_RESULTS = 10;
@@ -31,9 +31,48 @@ const RECENCY_MAP: Record<"day" | "week" | "month" | "year", "pd" | "pw" | "pm" 
 /**
  * Brave parses the classic operator set inline (site:, quotes, -, OR…) but
  * date bounds map onto the native `freshness` param, so `before:`/`after:`
- * tokens are stripped from the rebuilt query string.
+ * tokens are stripped from the rebuilt query string. Brave's `site:` operator
+ * supports domains and subdomains only; path-scoped `site:host/path` values are
+ * reduced to bare hosts for the request and enforced locally.
  */
 const BRAVE_QUERY_SYNTAX: QuerySyntax = { ...GOOGLE_QUERY_SYNTAX, dateRange: false };
+
+function hasPathScopedSite(parsed: StructuredQuery): boolean {
+	return parsed.sites.some(site => site.includes("/")) || parsed.excludedSites.some(site => site.includes("/"));
+}
+
+/**
+ * Format a query for Brave's `q` parameter.
+ *
+ * Brave returns zero results when `site:` carries a path segment, so positive
+ * path-scoped `site:` directives are reduced to their bare hostnames (promoting
+ * path tails into keywords only when no free-text terms exist) and path-scoped
+ * `-site:` exclusions are omitted from the query string so they do not exclude
+ * the whole domain. Local scope ranking and the central constraint filter
+ * enforce the full path constraints on the returned URLs.
+ */
+export function buildBraveQuery(rawQuery: string, parsedQuery?: StructuredQuery): string {
+	const parsed = parsedQuery ?? parseSearchQuery(rawQuery);
+	if (!parsed.hasDirectives) return rawQuery;
+	if (!hasPathScopedSite(parsed)) return formatQuery(parsed, BRAVE_QUERY_SYNTAX);
+	const pathTerms =
+		parsed.terms.length === 0
+			? parsed.sites
+					.map(site => {
+						const slash = site.indexOf("/");
+						return slash === -1 ? "" : site.slice(slash + 1).trim();
+					})
+					.filter(Boolean)
+					.map(text => ({ text }))
+			: [];
+	const downgraded: StructuredQuery = {
+		...parsed,
+		sites: siteHosts(parsed.sites),
+		excludedSites: parsed.excludedSites.filter(site => !site.includes("/")),
+		terms: [...parsed.terms, ...pathTerms],
+	};
+	return formatQuery(downgraded, BRAVE_QUERY_SYNTAX);
+}
 
 /**
  * Freshness param: explicit `after:`/`before:` bounds win over the
@@ -116,10 +155,10 @@ function buildSnippet(result: object): string | undefined {
 async function callBraveSearch(
 	apiKey: string,
 	params: BraveSearchParams,
+	parsed: StructuredQuery,
 ): Promise<{ response: BraveSearchResponse; requestId?: string }> {
 	const numResults = Math.floor(clampNumResults(params.num_results, DEFAULT_NUM_RESULTS, MAX_NUM_RESULTS));
-	const parsed = params.parsedQuery ?? parseSearchQuery(params.query);
-	const query = parsed.hasDirectives ? formatQuery(parsed, BRAVE_QUERY_SYNTAX) : params.query;
+	const query = buildBraveQuery(params.query, parsed);
 	if (query.length > MAX_QUERY_CHARACTERS) {
 		throw new SearchProviderError(
 			"brave",
@@ -127,9 +166,12 @@ async function callBraveSearch(
 			400,
 		);
 	}
+	// Request Brave's single-call max when path-scoped `site:` / `-site:` rules
+	// must be enforced locally, so in-path results survive before truncation.
+	const fetchCount = hasPathScopedSite(parsed) ? MAX_NUM_RESULTS : numResults;
 	const url = new URL(BRAVE_SEARCH_URL);
 	url.searchParams.set("q", query);
-	url.searchParams.set("count", String(numResults));
+	url.searchParams.set("count", String(fetchCount));
 	url.searchParams.set("extra_snippets", "true");
 	url.searchParams.set("text_decorations", "false");
 	url.searchParams.set("safesearch", params.safesearch ?? "moderate");
@@ -168,10 +210,11 @@ async function callBraveSearch(
 /** Execute Brave web search. */
 export async function searchBrave(params: BraveSearchParams): Promise<SearchResponse> {
 	const numResults = Math.floor(clampNumResults(params.num_results, DEFAULT_NUM_RESULTS, MAX_NUM_RESULTS));
+	const parsed = params.parsedQuery ?? parseSearchQuery(params.query);
 	const keyOrResolver: ApiKey = params.authStorage.keys.resolver("brave", {
 		sessionId: params.sessionId,
 	});
-	const { response, requestId } = await withAuth(keyOrResolver, key => callBraveSearch(key, params), {
+	const { response, requestId } = await withAuth(keyOrResolver, key => callBraveSearch(key, params, parsed), {
 		signal: params.signal,
 		missingKeyMessage: 'Brave credentials not found. Set BRAVE_API_KEY or configure an API key for provider "brave".',
 	});
@@ -191,9 +234,17 @@ export async function searchBrave(params: BraveSearchParams): Promise<SearchResp
 		});
 	}
 
+	// Keep results matching path-scoped `site:` / `-site:` and other scope
+	// directives ahead of the result-count cut; the central constraint filter
+	// discards any remaining off-scope results.
+	const scope = scopeConstraints(parsed);
+	const ranked = scope
+		? [...sources.filter(scope.matches), ...sources.filter(source => !scope.matches(source))]
+		: sources;
+
 	return {
 		provider: "brave",
-		sources: sources.slice(0, numResults),
+		sources: ranked.slice(0, numResults),
 		requestId,
 		authMode: "api_key",
 	};
