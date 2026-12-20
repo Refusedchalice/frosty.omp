@@ -951,6 +951,8 @@ export class TermBackend {
 		const blocks = nodes.map(node => this.#paint(node, width, this.#dockFit.get(node)?.height));
 		let total = blocks.reduce((sum, block) => sum + block.rows.length, 0);
 		const fittable = (candidate: Block) => Boolean(candidate.covering || candidate.fittable);
+		const reserveFor = (candidate: Block) =>
+			candidate.reserveMain ? Math.min(candidate.reserveMain, Math.floor(height / 2)) : 0;
 		for (let i = 0; i < blocks.length; i++) {
 			const node = nodes[i]!;
 			const block = blocks[i]!;
@@ -958,7 +960,8 @@ export class TermBackend {
 			// A block that is no longer fittable still drops a height remembered from when it was.
 			if (!fittable(block) && fit === undefined) continue;
 			// 0 when the rest of the dock fills the screen: a painter must draw nothing rather than a clipped row.
-			const room = Math.max(0, height - (total - block.rows.length));
+			const otherRows = total - block.rows.length;
+			const room = Math.max(0, height - reserveFor(block) - otherRows);
 			if (fit === undefined ? block.rows.length <= room : room === fit.height && block === fit.block) continue;
 			let next = block;
 			if (fit !== undefined) {
@@ -966,10 +969,11 @@ export class TermBackend {
 				next = this.#paint(node, width);
 				this.#dockFit.delete(node);
 			}
-			if (fittable(next) && next.rows.length > room) {
+			const nextRoom = Math.max(0, height - reserveFor(next) - otherRows);
+			if (fittable(next) && next.rows.length > nextRoom) {
 				releasePaintTree(node);
-				next = this.#paint(node, width, room);
-				this.#dockFit.set(node, { height: room, block: next });
+				next = this.#paint(node, width, nextRoom);
+				this.#dockFit.set(node, { height: nextRoom, block: next });
 			}
 			total += next.rows.length - block.rows.length;
 			blocks[i] = next;

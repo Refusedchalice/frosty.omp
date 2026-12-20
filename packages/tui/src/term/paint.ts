@@ -67,6 +67,13 @@ export interface Block {
 	 */
 	readonly fittable?: boolean;
 	/**
+	 * Minimum rows of the main transcript to keep visible when fitting this
+	 * `fittable` dock block (clamped to half the screen height). Used by
+	 * bounded terminal previews (`pendingShell`, `btwAside`) so they cannot
+	 * starve live agent output (#23340).
+	 */
+	readonly reserveMain?: number;
+	/**
 	 * Leading rows that name the block (a title that may wrap): a container
 	 * that shows only part of the block keeps them. Containers add their
 	 * offset.
@@ -82,6 +89,7 @@ function sameBlock(a: Block, b: Block): boolean {
 		a.stable !== b.stable ||
 		a.covering !== b.covering ||
 		a.fittable !== b.fittable ||
+		a.reserveMain !== b.reserveMain ||
 		a.heading !== b.heading ||
 		a.cursor?.row !== b.cursor?.row ||
 		a.cursor?.col !== b.cursor?.col

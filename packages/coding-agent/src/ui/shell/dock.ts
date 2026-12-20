@@ -108,6 +108,14 @@ export const NATIVE_TAIL: readonly DockSlot[] = ["pendingShell", "btwAside", "ta
  */
 export const COVERING: readonly DockSlot[] = ["report"];
 
+/**
+ * Slots capped to a bounded terminal preview while the agent streams so long
+ * `!` shell outputs or mid-turn `btwAside` cards cannot starve live transcript
+ * rows in plain terminals (#23340). Their full output still moves untouched
+ * into the transcript once the turn settles.
+ */
+export const BOUNDED_PREVIEW: readonly DockSlot[] = ["pendingShell", "btwAside"];
+
 /** The dock's slots. */
 export class Dock {
 	readonly #slots = new Map<DockSlot, Slot>();
@@ -133,12 +141,14 @@ export class Dock {
 		return order.map(name => this.slot(name).view);
 	}
 
-	/** The terminal dock as a region template: {@link TERMINAL_DOCK}, the {@link COVERING} slots drawn over the transcript. */
+	/** The terminal dock as a region template: {@link TERMINAL_DOCK}, with {@link COVERING} and {@link BOUNDED_PREVIEW} wrappers. */
 	terminalViews(): JSXNode {
 		return TERMINAL_DOCK.map(name =>
 			COVERING.includes(name)
 				? jsx("col", { role: "omp.dock.covering", children: this.slot(name).view }, name)
-				: this.slot(name).view,
+				: BOUNDED_PREVIEW.includes(name)
+					? jsx("col", { role: "omp.dock.preview", children: this.slot(name).view }, name)
+					: this.slot(name).view,
 		);
 	}
 }
