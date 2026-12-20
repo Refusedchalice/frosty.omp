@@ -14,8 +14,7 @@ export class StreamingReasoning {
 	#block?: ThinkingContent;
 	#source?: Channel;
 	#matched?: Partial<Record<Channel, number>>;
-	#pending = "";
-	#pendingSource?: Channel;
+	#pending?: Partial<Record<Channel, string>>;
 
 	constructor(private readonly emit: Emit) {}
 
@@ -26,7 +25,7 @@ export class StreamingReasoning {
 
 	/** Finish a tagged span without interrupting an ongoing native stream. */
 	endInline(): void {
-		if (this.#pendingSource === "inline") this.#pending = "";
+		if (this.#pending) delete this.#pending.inline;
 		if (this.#matched) this.#matched.inline = 0;
 		if (this.#source === "inline") this.#source = undefined;
 	}
@@ -43,7 +42,19 @@ export class StreamingReasoning {
 		if (this.#block && (!text || text.trim())) this.#block = undefined;
 		this.#source = undefined;
 		this.#matched = undefined;
-		this.#pending = "";
+		this.#pending = undefined;
+	}
+
+	/**
+	 * Advance a mirror channel's matched offset after the leading channel emitted
+	 * an identical frame chunk, keeping the mirror aligned if later frames split
+	 * chunk boundaries differently (#23600).
+	 */
+	syncMirror(source: Channel, text: string): void {
+		if (!text || this.#source === source || this.#pending?.[source]) return;
+		const prior = this.#block?.thinking;
+		if (!prior || !prior.endsWith(text)) return;
+		(this.#matched ??= {})[source] = prior.length;
 	}
 
 	/** A channel's own repeated tokens are real deltas, not cross-channel mirrors. */
@@ -58,12 +69,14 @@ export class StreamingReasoning {
 		// Delay punctuation only at a channel's start: a dot may introduce `.env`,
 		// and whitespace or punctuation in an established trace is significant.
 		if (!offset && isReasoningPlaceholder(text)) {
-			this.#pending = this.#pendingSource === source ? this.#pending + text : text;
-			this.#pendingSource = source;
+			(this.#pending ??= {})[source] = (this.#pending[source] ?? "") + text;
 			return;
 		}
-		if (this.#pending && this.#pendingSource === source) text = this.#pending + text;
-		this.#pending = "";
+		const pending = this.#pending?.[source];
+		if (pending) {
+			text = pending + text;
+			delete this.#pending![source];
+		}
 
 		const prior = this.#block?.thinking;
 		if (prior) {
@@ -77,11 +90,21 @@ export class StreamingReasoning {
 			// A shared opening is not proof of duplication. Restore it on
 			// divergence, but emit only the extension of a fully mirrored block.
 			const remaining = prior.slice(start);
-			if (fragment.startsWith(remaining)) text = fragment.slice(remaining.length);
+			const extended = fragment.startsWith(remaining);
+			if (extended) text = fragment.slice(remaining.length);
 			else if (offset) text = prior.slice(0, offset) + text;
-			if (isReasoningPlaceholder(text)) return;
+			if (isReasoningPlaceholder(text)) {
+				// Keep the matched offset and placeholder overrun when a mirror runs
+				// slightly ahead of the leading channel across chunk boundaries (#23600).
+				if (extended) {
+					(this.#matched ??= {})[source] = prior.length;
+					(this.#pending ??= {})[source] = text;
+				}
+				return;
+			}
 		}
 		this.#matched = undefined;
+		this.#pending = undefined;
 		this.#source = source;
 		this.#block = this.emit(text, undefined, source);
 	}

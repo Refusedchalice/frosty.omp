@@ -305,4 +305,39 @@ describe("openai-completions reasoning_details", () => {
 		expect(result.stopReason).toBe("stop");
 		expect(result.content).toEqual([]);
 	});
+
+	it("deduplicates mirrored reasoning_content and reasoning_details when chunk boundaries differ (#23600)", async () => {
+		const { result } = await runStream(openrouter(), userContext(), [
+			deltaStream([
+				{ role: "assistant", reasoning_content: "Review", reasoning_details: [text("Re")] },
+				{ reasoning_details: [text("view ")] },
+				{
+					reasoning_content: " inputs before publishing.",
+					reasoning_details: [text("inputs before publishing.")],
+				},
+				{ content: "Ready." },
+			]),
+		]);
+
+		expect(result.content.filter(block => block.type === "thinking").map(block => block.thinking)).toEqual([
+			"Review inputs before publishing.",
+		]);
+		expect(result.content.filter(block => block.type === "text").map(block => block.text)).toEqual(["Ready."]);
+	});
+
+	it("keeps mirrored details offset aligned after an identical frame when later frames rechunk (#23600)", async () => {
+		const { result } = await runStream(openrouter(), userContext(), [
+			deltaStream([
+				{ role: "assistant", reasoning_content: "Hello ", reasoning_details: [text("Hello ")] },
+				{ reasoning_content: "world", reasoning_details: [text("wo")] },
+				{ reasoning_content: "!", reasoning_details: [text("rld!")] },
+				{ content: "Done." },
+			]),
+		]);
+
+		expect(result.content.filter(block => block.type === "thinking").map(block => block.thinking)).toEqual([
+			"Hello world!",
+		]);
+		expect(result.content.filter(block => block.type === "text").map(block => block.text)).toEqual(["Done."]);
+	});
 });

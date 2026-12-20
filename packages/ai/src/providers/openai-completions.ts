@@ -1717,11 +1717,15 @@ const streamOpenAICompletionsOnce = (
 							}
 							if (!delta) continue;
 							mirroredReasoningField ??= field;
-							if (delta === reasoningDetailsText) {
+							const mirroredIdenticalDetails = delta === reasoningDetailsText;
+							if (mirroredIdenticalDetails) {
 								if (thinkingStream.source === "details") continue;
 								reasoningDetailsText = "";
 							}
 							pushReasoningField(field, delta);
+							if (mirroredIdenticalDetails && heldEncryptedReasoning === undefined) {
+								thinkingStream.syncMirror("details", delta);
+							}
 						}
 						if (reasoningDetailsText) {
 							flushHeldEncryptedReasoning();
