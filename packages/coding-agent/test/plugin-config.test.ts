@@ -114,4 +114,31 @@ describe("plugin config", () => {
 		if (!user) expect(await manager.list()).toEqual([]);
 		expect((await manager.getPlugin(name))?.manifest.settings?.splitMode?.default).toBe(expected);
 	});
+
+	test("reports empty features for an installed MCP-only marketplace plugin without package.json (#23035)", async () => {
+		const pluginName = "context7";
+		const installPath = temp.join("cache", "user", pluginName);
+		const linkPath = path.join(userDir, "node_modules", pluginName);
+		await Bun.write(
+			path.join(installPath, ".claude-plugin", "plugin.json"),
+			JSON.stringify({ name: pluginName, version: "1.2.3", description: "Context7 docs" }),
+		);
+		await Bun.write(path.join(installPath, ".mcp.json"), JSON.stringify({ mcpServers: {} }));
+		await fs.mkdir(path.dirname(linkPath), { recursive: true });
+		await fs.symlink(installPath, linkPath, "dir");
+
+		const logged: string[] = [];
+		spyOn(console, "log").mockImplementation((msg?: unknown) => {
+			if (typeof msg === "string") logged.push(msg);
+		});
+		await runPluginCommand({ action: "features", args: [pluginName], flags: { json: true } });
+		expect(JSON.parse(logged.join("\n"))).toEqual({
+			plugin: pluginName,
+			enabledFeatures: null,
+			availableFeatures: [],
+		});
+
+		// Unknown plugins still resolve to undefined.
+		expect(await manager.getPlugin("does-not-exist")).toBeUndefined();
+	});
 });

@@ -810,7 +810,20 @@ async function handleFeatures(
 	}
 
 	const pluginName = args[0];
-	const plugin = await manager.getPlugin(pluginName, { path: path.join(getPluginsNodeModules(), pluginName) });
+	let plugin =
+		(await manager.getPlugin(pluginName, { path: path.join(getPluginsNodeModules(), pluginName) })) ??
+		(await manager.getPlugin(pluginName));
+	if (!plugin) {
+		const mktMgr = await makeMarketplaceManager();
+		for (const summary of await mktMgr.listInstalledPlugins()) {
+			const parsedName = parsePluginId(summary.id)?.name ?? summary.id;
+			if (summary.id !== pluginName && parsedName !== pluginName) continue;
+			const entry = summary.entries[0];
+			if (!entry) continue;
+			plugin = await manager.getPlugin(parsedName, { path: entry.installPath });
+			if (plugin) break;
+		}
+	}
 
 	if (!plugin) {
 		console.error(chalk.red(`Plugin "${pluginName}" not found`));

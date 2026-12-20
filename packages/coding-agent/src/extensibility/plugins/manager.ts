@@ -306,29 +306,81 @@ export class PluginManager {
 		config: PluginRuntimeConfig,
 		projectOverrides: ProjectPluginOverrides,
 	): Promise<InstalledPlugin | undefined> {
-		let pluginPkg: RuntimePackageJson;
+		let pluginPkg: RuntimePackageJson | undefined;
 		try {
 			pluginPkg = await Bun.file(path.join(pluginPath, "package.json")).json();
 		} catch (err) {
-			if (isEnoent(err)) return undefined;
-			throw err;
+			if (!isEnoent(err)) throw err;
 		}
 
-		const name = typeof pluginPkg.name === "string" && pluginPkg.name.length > 0 ? pluginPkg.name : fallbackName;
-		const manifest: PluginManifest = pluginPkg.omp || pluginPkg.pi || { version: pluginPkg.version };
-		manifest.version = pluginPkg.version;
-		const runtimeState = config.plugins[name] || {
-			version: pluginPkg.version,
-			enabledFeatures: null,
-			enabled: true,
-		};
-		const isDisabledInProject = projectOverrides.disabled?.includes(name) ?? false;
+		if (pluginPkg) {
+			const name = typeof pluginPkg.name === "string" && pluginPkg.name.length > 0 ? pluginPkg.name : fallbackName;
+			const manifest: PluginManifest = pluginPkg.omp || pluginPkg.pi || { version: pluginPkg.version };
+			manifest.version = pluginPkg.version;
+			const runtimeState = config.plugins[name] || {
+				version: pluginPkg.version,
+				enabledFeatures: null,
+				enabled: true,
+			};
+			const isDisabledInProject = projectOverrides.disabled?.includes(name) ?? false;
 
+			return {
+				name,
+				version: pluginPkg.version,
+				path: pluginPath,
+				manifest,
+				enabledFeatures: projectOverrides.features?.[name] ?? runtimeState.enabledFeatures,
+				enabled: runtimeState.enabled && !isDisabledInProject,
+			};
+		}
+
+		// MCP-only or Claude marketplace plugins can ship `.claude-plugin/plugin.json`
+		// and/or `.mcp.json` without an npm `package.json` (#23035). Resolve them so
+		// commands like `omp plugin features <name>` report an empty feature list
+		// instead of falsely claiming the installed plugin was not found.
+		let claudeManifest: { name?: unknown; version?: unknown; description?: unknown } | undefined;
+		try {
+			claudeManifest = await Bun.file(path.join(pluginPath, ".claude-plugin", "plugin.json")).json();
+		} catch (err) {
+			if (!isEnoent(err)) throw err;
+		}
+		if (!claudeManifest) {
+			try {
+				await fs.promises.stat(path.join(pluginPath, ".mcp.json"));
+			} catch (err) {
+				if (isEnoent(err)) return undefined;
+				throw err;
+			}
+		}
+
+		const name =
+			typeof claudeManifest?.name === "string" && claudeManifest.name.length > 0
+				? claudeManifest.name
+				: fallbackName;
+		const runtimeState = config.plugins[name] ||
+			config.plugins[fallbackName] || {
+				version: "0.0.0",
+				enabledFeatures: null,
+				enabled: true,
+			};
+		const version =
+			typeof claudeManifest?.version === "string" && claudeManifest.version.length > 0
+				? claudeManifest.version
+				: runtimeState.version;
+		const description =
+			typeof claudeManifest?.description === "string" && claudeManifest.description.length > 0
+				? claudeManifest.description
+				: undefined;
+		const isDisabledInProject = projectOverrides.disabled?.includes(name) ?? false;
 		return {
 			name,
-			version: pluginPkg.version,
+			version,
 			path: pluginPath,
-			manifest,
+			manifest: {
+				name,
+				version,
+				...(description ? { description } : {}),
+			},
 			enabledFeatures: projectOverrides.features?.[name] ?? runtimeState.enabledFeatures,
 			enabled: runtimeState.enabled && !isDisabledInProject,
 		};
