@@ -2019,7 +2019,11 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 		if (budgetStopRequested) {
 			return `Soft request budget exceeded (${progress.requests} requests; budget ${softRequestBudget})`;
 		}
-		return resolveSignalAbortReason();
+		// Only blame the caller when the caller's signal or shutdown actually aborted the run (#23574).
+		if (abortReason === "signal" || abortReason === "shutdown" || signal?.aborted) {
+			return resolveSignalAbortReason();
+		}
+		return "Request was aborted";
 	};
 	const PROGRESS_COALESCE_MS = 150;
 	// A snapshot whose only change is the clock still goes out this often, so
