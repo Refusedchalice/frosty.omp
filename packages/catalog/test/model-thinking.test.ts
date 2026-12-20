@@ -191,7 +191,9 @@ describe("derived thinking metadata", () => {
 			th("effort", "minimal low medium high", { requiresEffort: true }),
 		],
 		// Qwen4 template: low/high/xhigh, and `medium` raises (#22030).
-		...(["llama.cpp", "lm-studio", "vllm"] satisfies Provider[]).map((provider): Row => [
+		// On llama.cpp, Qwen4 accepts `off` via `chat_template_kwargs.enable_thinking: false` (#23180).
+		[completions("Qwen4-35B-A3B-Q4_K_M.gguf", "llama.cpp", VLLM), th("effort", "low high xhigh")],
+		...(["lm-studio", "vllm"] satisfies Provider[]).map((provider): Row => [
 			completions("Qwen4-35B-A3B-Q4_K_M.gguf", provider, VLLM),
 			th("effort", "low high xhigh", { requiresEffort: true }),
 		]),
