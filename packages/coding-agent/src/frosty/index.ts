@@ -17,6 +17,8 @@
  *    LLM features are currently enabled.
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { lookup } from "../config/registry";
 import type { Settings } from "../config/settings";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "../extensibility/extensions";
@@ -31,16 +33,33 @@ import {
 	restoreBudgetSnapshot,
 	serializeBudget,
 } from "./budget";
+import { computeLeanToolList, formatLeanStatusLine, parseLeanArgs, type PersistedLeanSnapshot } from "./lean";
 import {
-	computeLeanToolList,
-	formatLeanStatusLine,
-	parseLeanArgs,
-	type PersistedLeanSnapshot,
-} from "./lean";
+	auditRecordsToSarif,
+	auditSecurityPosture,
+	createDefaultShieldConfig,
+	evaluateToolCallSecurity,
+	evaluateToolResultSecurity,
+	formatPostureReport,
+	formatScanReport,
+	formatShieldStatusLine,
+	getSharedShieldRuntime,
+	isShieldMode,
+	restoreShieldSnapshot,
+	scanFindingsToSarif,
+	scanWorkspaceSecurity,
+	type SecurityAuditRecord,
+	SecurityAuditLedger,
+	serializeShieldConfig,
+	type ShieldConfig,
+	verifyAuditLogFile,
+} from "./security";
 import { formatTokens, formatUsd, summarizeBranchUsage } from "./usage";
 
 export const FROSTY_BUDGET_ENTRY_TYPE = "frosty:budget";
 export const FROSTY_LEAN_ENTRY_TYPE = "frosty:lean";
+export const FROSTY_SHIELD_ENTRY_TYPE = "frosty:shield";
+export const FROSTY_AUDIT_ENTRY_TYPE = "frosty:security-audit";
 
 const AUDIT_SETTING_IDS = [
 	{ id: "recap.enabled", label: "Idle Recap (away summary LLM call)" },
@@ -53,6 +72,10 @@ const AUDIT_SETTING_IDS = [
 export interface FrostyExtensionOptions {
 	env?: NodeJS.ProcessEnv;
 	disableUnconfiguredRecap?: boolean;
+	/** Share live Shield policy & audit ledger with spawned subagents in this process. */
+	shareShieldWithSubagents?: boolean;
+	/** Optional home directory override (for deterministic security tests). */
+	homeDir?: string;
 }
 
 /**
@@ -101,9 +124,7 @@ function formatSpendAuditReport(
 
 	if (hasAnyBudget(budget)) {
 		const ev = evaluateBudget(budget, usage);
-		lines.push(
-			`  Budget: ${formatBudgetStatusLine(budget, usage, Boolean(ev.exceededReason)) ?? "none"}`,
-		);
+		lines.push(`  Budget: ${formatBudgetStatusLine(budget, usage, Boolean(ev.exceededReason)) ?? "none"}`);
 	} else {
 		lines.push("  Budget: none (set with /budget set --max-cost 5 --max-tokens 250k)");
 	}
@@ -136,10 +157,12 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 	return (pi: ExtensionAPI): void => {
 		const env = options?.env ?? process.env;
 		const disableRecap = options?.disableUnconfiguredRecap ?? true;
-		pi.setLabel("Frosty QoL");
+		const homeDir = options?.homeDir;
+		pi.setLabel("Frosty QoL + Shield");
 
 		const envBudget = loadEnvBudget(env);
 		const envLean = env.FROSTY_LEAN === "1" || env.FROSTY_LEAN === "true";
+		const envShield = createDefaultShieldConfig(env);
 
 		let budget: FrostyBudgetConfig = { ...envBudget };
 		let warnedSignature: string | undefined;
@@ -150,8 +173,41 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 		let leanExclude: string[] = [];
 		let savedFullTools: string[] | undefined;
 
+		const sharedShield = options?.shareShieldWithSubagents ? getSharedShieldRuntime(env) : undefined;
+		let shieldConfig: ShieldConfig = sharedShield ? sharedShield.config : { ...envShield };
+		const auditLedger: SecurityAuditLedger = sharedShield
+			? sharedShield.ledger
+			: new SecurityAuditLedger(shieldConfig.auditLogPath);
+
 		let lastCtx: ExtensionContext | undefined;
 		let trackedSessionId: string | undefined;
+
+		function replaceShieldConfig(next: ShieldConfig): void {
+			if (sharedShield) {
+				Object.assign(sharedShield.config, next);
+				shieldConfig = sharedShield.config;
+			} else {
+				shieldConfig = next;
+			}
+			auditLedger.setSinkPath(shieldConfig.auditLogPath);
+		}
+
+		function persistShield(): void {
+			try {
+				pi.appendEntry(FROSTY_SHIELD_ENTRY_TYPE, serializeShieldConfig(shieldConfig));
+			} catch {
+				// Ephemeral / in-memory sessions without persistence
+			}
+		}
+
+		function persistAuditRecord(record: SecurityAuditRecord, ctx: ExtensionContext): void {
+			if (ctx.agent.kind === "sub") return;
+			try {
+				pi.appendEntry(FROSTY_AUDIT_ENTRY_TYPE, record);
+			} catch {
+				// Ignore persistence errors
+			}
+		}
 
 		if (disableRecap) {
 			applyQuietRecapDefault(pi.pi.settings);
@@ -176,6 +232,8 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 			const activeCount = pi.getActiveTools().length;
 			const fullCount = savedFullTools?.length ?? pi.getAllTools().length;
 			ctx.ui.setStatus("frosty-lean", formatLeanStatusLine(leanEnabled, activeCount, fullCount));
+			const counts = auditLedger.getCounts();
+			ctx.ui.setStatus("frosty-shield", formatShieldStatusLine(shieldConfig, counts.blocked, counts.warned));
 		}
 
 		function persistBudget(): void {
@@ -233,23 +291,44 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 			const branch = ctx.sessionManager.getBranch();
 			let latestBudget: unknown;
 			let latestLean: unknown;
+			let latestShield: unknown;
+			const restoredAudit: SecurityAuditRecord[] = [];
 			for (const entry of branch) {
 				if (entry.type === "custom" && entry.customType === FROSTY_BUDGET_ENTRY_TYPE) {
 					latestBudget = entry.data;
 				} else if (entry.type === "custom" && entry.customType === FROSTY_LEAN_ENTRY_TYPE) {
 					latestLean = entry.data;
+				} else if (entry.type === "custom" && entry.customType === FROSTY_SHIELD_ENTRY_TYPE) {
+					latestShield = entry.data;
+				} else if (
+					entry.type === "custom" &&
+					entry.customType === FROSTY_AUDIT_ENTRY_TYPE &&
+					entry.data &&
+					typeof entry.data === "object"
+				) {
+					restoredAudit.push(entry.data as SecurityAuditRecord);
 				}
 			}
 
 			budget = latestBudget !== undefined ? restoreBudgetSnapshot(latestBudget, envBudget) : { ...envBudget };
 			syncNativeCostGateSettings(pi.pi.settings, budget);
+			replaceShieldConfig(
+				latestShield !== undefined ? restoreShieldSnapshot(latestShield, envShield) : { ...envShield },
+			);
+			if (restoredAudit.length > 0) {
+				auditLedger.restore(restoredAudit);
+			}
 
 			if (latestLean && typeof latestLean === "object" && !Array.isArray(latestLean)) {
 				const l = latestLean as Partial<PersistedLeanSnapshot>;
 				if (l.version === 1 && typeof l.enabled === "boolean") {
 					leanEnabled = l.enabled;
-					leanInclude = Array.isArray(l.include) ? l.include.filter((x): x is string => typeof x === "string") : [];
-					leanExclude = Array.isArray(l.exclude) ? l.exclude.filter((x): x is string => typeof x === "string") : [];
+					leanInclude = Array.isArray(l.include)
+						? l.include.filter((x): x is string => typeof x === "string")
+						: [];
+					leanExclude = Array.isArray(l.exclude)
+						? l.exclude.filter((x): x is string => typeof x === "string")
+						: [];
 				}
 			} else {
 				leanEnabled = envLean;
@@ -364,7 +443,8 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 		// =========================================================================
 
 		pi.registerCommand("lean", {
-			description: "Toggle Lean Mode (6 core Pi tools to save tokens & help local models: on [+tool...] | off | status)",
+			description:
+				"Toggle Lean Mode (6 core Pi tools to save tokens & help local models: on [+tool...] | off | status)",
 			getArgumentCompletions(prefix: string) {
 				const subcommands = ["on", "off", "status"];
 				const trimmed = prefix.trimStart();
@@ -434,9 +514,9 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 		// =========================================================================
 
 		pi.registerCommand("frosty", {
-			description: "frosty.omp QoL hub (status | eco | full | help)",
+			description: "frosty.omp QoL & Security hub (status | eco | hardened | full | help)",
 			getArgumentCompletions(prefix: string) {
-				const subcommands = ["status", "eco", "full", "help"];
+				const subcommands = ["status", "eco", "hardened", "full", "help"];
 				const trimmed = prefix.trimStart();
 				if (trimmed.includes(" ")) return null;
 				return subcommands.filter(c => c.startsWith(trimmed)).map(c => ({ value: c, label: c }));
@@ -448,12 +528,16 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 					ctx.ui.notify(
 						[
 							"frosty.omp built-in enhancements:",
-							"  /persistent  Autonomous multi-round mode + read-only parallel specialists",
-							"  /lean        Toggle minimalist 6-tool mode (saves tokens; great for local models)",
-							"  /budget      Session USD & token circuit breaker (pauses persistent mode on cap)",
-							"  /spend       Token breakdown, prompt cache hit rate & silent background LLM audit",
-							"  /frosty eco  Enable Lean Mode + ensure idle away-recap is off",
-							"  /frosty full Restore full OMP toolset",
+							"  /persistent      Autonomous multi-round mode + read-only parallel specialists",
+							"  /lean            Toggle minimalist 6-tool mode (saves tokens; great for local models)",
+							"  /budget          Session USD & token circuit breaker (pauses persistent mode on cap)",
+							"  /spend           Token breakdown, prompt cache hit rate & silent background LLM audit",
+							"  /shield          Runtime cybersecurity guard (mode, allow/deny rules, egress, posture)",
+							"  /scan            Static workspace/staged scanner (secrets, SAST, Trojan Source, SARIF)",
+							"  /audit           Tamper-evident SHA-256 hash-chained security audit ledger",
+							"  /frosty eco      Enable Lean Mode + ensure idle away-recap is off",
+							"  /frosty hardened Enable Shield strict + full secret redaction + gitGuard + no auto-MCP/recap",
+							"  /frosty full     Restore full OMP toolset",
 						].join("\n"),
 						"info",
 					);
@@ -475,6 +559,34 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 					);
 					return;
 				}
+				if (sub === "hardened" || sub === "shield") {
+					replaceShieldConfig({ ...shieldConfig, mode: "strict", allowOnce: false });
+					persistShield();
+					if (pi.pi.settings) {
+						lookup("secrets.enabled")?.override(pi.pi.settings, "on");
+						lookup("bash.gitGuard")?.override(pi.pi.settings, true);
+						lookup("recap.enabled")?.override(pi.pi.settings, false);
+						lookup("mcp.enableProjectConfig")?.override(pi.pi.settings, false);
+					}
+					syncUI(ctx);
+					const posture = auditSecurityPosture({
+						settings: pi.pi.settings,
+						shieldConfig,
+						cwd: ctx.cwd,
+						env,
+						homeDir,
+					});
+					ctx.ui.notify(
+						[
+							"Frosty Hardened Mode enabled:",
+							"  • Frosty Shield: strict (workspace confinement, SSRF/egress, injection quarantine, secret scrubbing)",
+							"  • secrets.enabled=on, bash.gitGuard=true, recap.enabled=false, mcp.enableProjectConfig=false",
+							`  • Security posture score: ${posture.score}/100 (Grade ${posture.grade})`,
+						].join("\n"),
+						"info",
+					);
+					return;
+				}
 				if (sub === "full") {
 					leanEnabled = false;
 					leanInclude = [];
@@ -486,9 +598,358 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 				}
 				const activeCount = pi.getActiveTools().length;
 				const fullCount = savedFullTools?.length ?? pi.getAllTools().length;
+				const counts = auditLedger.getCounts();
+				const baseReport = formatSpendAuditReport(ctx, pi.pi.settings, budget, leanEnabled, activeCount, fullCount);
 				ctx.ui.notify(
-					formatSpendAuditReport(ctx, pi.pi.settings, budget, leanEnabled, activeCount, fullCount),
+					`${baseReport}\n  Frosty Shield: ${shieldConfig.mode} (${counts.blocked} blocked · ${counts.warned} warned · ${counts.sanitized} sanitized)`,
 					"info",
+				);
+			},
+		});
+
+		// =========================================================================
+		// Frosty Shield Cybersecurity Commands (/shield, /scan, /audit)
+		// =========================================================================
+
+		pi.registerCommand("shield", {
+			description: "Configure Frosty Shield runtime cybersecurity guardrails and run posture audits",
+			getArgumentCompletions(prefix: string) {
+				const subcommands = ["status", "mode", "allow", "allow-once", "deny", "egress", "posture", "reset", "help"];
+				const trimmed = prefix.trimStart();
+				if (trimmed.includes(" ")) {
+					if (trimmed.startsWith("mode ")) {
+						const tail = trimmed.slice(5).trimStart();
+						return ["off", "audit", "standard", "strict"]
+							.filter(m => m.startsWith(tail))
+							.map(m => ({ value: `mode ${m}`, label: m }));
+					}
+					return null;
+				}
+				return subcommands.filter(c => c.startsWith(trimmed)).map(c => ({ value: c, label: c }));
+			},
+			async handler(args: string, ctx: ExtensionContext) {
+				lastCtx = ctx;
+				const tokens = args.trim().split(/\s+/).filter(Boolean);
+				const sub = (tokens[0] ?? "status").toLowerCase();
+
+				if (sub === "help" || sub === "-h" || sub === "--help") {
+					ctx.ui.notify(
+						[
+							"Frosty Shield commands:",
+							"  /shield status                            Show active mode, allow/deny policies, and event counts",
+							"  /shield mode <off|audit|standard|strict>  Set runtime enforcement level",
+							"  /shield allow <RULE|path|domain>          Allowlist a SHIELD-* rule ID, path prefix, or domain",
+							"  /shield allow-once                        Permit the next blocked tool call once",
+							"  /shield deny <domain>                     Block outbound requests to a domain",
+							"  /shield egress [status|allow <d>|deny <d>|clear]  Manage network egress policy",
+							"  /shield posture                           Audit OMP settings, file perms, and env secret exposure",
+							"  /shield reset                             Reset custom allow/deny policies to env defaults",
+						].join("\n"),
+						"info",
+					);
+					return;
+				}
+
+				if (sub === "mode" || isShieldMode(sub)) {
+					const rawMode = sub === "mode" ? (tokens[1] ?? "").toLowerCase() : sub;
+					if (!isShieldMode(rawMode)) {
+						ctx.ui.notify("Usage: /shield mode <off|audit|standard|strict>", "warning");
+						return;
+					}
+					replaceShieldConfig({ ...shieldConfig, mode: rawMode, allowOnce: false });
+					persistShield();
+					syncUI(ctx);
+					ctx.ui.notify(`Frosty Shield mode set to '${rawMode}'.`, rawMode === "off" ? "warning" : "info");
+					return;
+				}
+
+				if (sub === "allow-once" || sub === "override") {
+					replaceShieldConfig({ ...shieldConfig, allowOnce: true });
+					ctx.ui.notify("Frosty Shield one-shot override armed for the next blocked tool call.", "warning");
+					return;
+				}
+
+				if (sub === "allow") {
+					const target = tokens.slice(1).join(" ").trim();
+					if (!target) {
+						ctx.ui.notify("Usage: /shield allow <SHIELD-RULE-ID | path | domain>", "warning");
+						return;
+					}
+					if (/^SHIELD-[A-Z]+-\d+$/i.test(target)) {
+						const upper = target.toUpperCase();
+						if (!shieldConfig.allowedRules.includes(upper)) {
+							replaceShieldConfig({ ...shieldConfig, allowedRules: [...shieldConfig.allowedRules, upper] });
+							persistShield();
+						}
+						ctx.ui.notify(`Frosty Shield allowlisted rule ${upper} for this session.`, "info");
+						return;
+					}
+					if (
+						target.startsWith("/") ||
+						target.startsWith("~/") ||
+						target.startsWith(".") ||
+						target.includes("/")
+					) {
+						if (!shieldConfig.allowedPaths.includes(target)) {
+							replaceShieldConfig({ ...shieldConfig, allowedPaths: [...shieldConfig.allowedPaths, target] });
+							persistShield();
+						}
+						ctx.ui.notify(`Frosty Shield allowlisted path '${target}' for this session.`, "info");
+						return;
+					}
+					const domain = target.toLowerCase();
+					const allowedDomains = shieldConfig.allowedDomains.includes(domain)
+						? shieldConfig.allowedDomains
+						: [...shieldConfig.allowedDomains, domain];
+					const deniedDomains = shieldConfig.deniedDomains.filter(d => d !== domain);
+					replaceShieldConfig({ ...shieldConfig, allowedDomains, deniedDomains });
+					persistShield();
+					ctx.ui.notify(`Frosty Shield allowlisted egress domain '${domain}'.`, "info");
+					return;
+				}
+
+				if (sub === "deny") {
+					const domain = (tokens[1] ?? "").trim().toLowerCase();
+					if (!domain) {
+						ctx.ui.notify("Usage: /shield deny <domain>", "warning");
+						return;
+					}
+					const deniedDomains = shieldConfig.deniedDomains.includes(domain)
+						? shieldConfig.deniedDomains
+						: [...shieldConfig.deniedDomains, domain];
+					const allowedDomains = shieldConfig.allowedDomains.filter(d => d !== domain);
+					replaceShieldConfig({ ...shieldConfig, allowedDomains, deniedDomains });
+					persistShield();
+					ctx.ui.notify(`Frosty Shield added '${domain}' to the egress denylist.`, "info");
+					return;
+				}
+
+				if (sub === "egress") {
+					const action = (tokens[1] ?? "status").toLowerCase();
+					const domain = (tokens[2] ?? "").trim().toLowerCase();
+					if (action === "allow" && domain) {
+						const allowedDomains = shieldConfig.allowedDomains.includes(domain)
+							? shieldConfig.allowedDomains
+							: [...shieldConfig.allowedDomains, domain];
+						const deniedDomains = shieldConfig.deniedDomains.filter(d => d !== domain);
+						replaceShieldConfig({ ...shieldConfig, allowedDomains, deniedDomains });
+						persistShield();
+						ctx.ui.notify(`Frosty Shield egress allowlist updated: ${allowedDomains.join(", ")}`, "info");
+						return;
+					}
+					if (action === "deny" && domain) {
+						const deniedDomains = shieldConfig.deniedDomains.includes(domain)
+							? shieldConfig.deniedDomains
+							: [...shieldConfig.deniedDomains, domain];
+						const allowedDomains = shieldConfig.allowedDomains.filter(d => d !== domain);
+						replaceShieldConfig({ ...shieldConfig, allowedDomains, deniedDomains });
+						persistShield();
+						ctx.ui.notify(`Frosty Shield egress denylist updated: ${deniedDomains.join(", ")}`, "info");
+						return;
+					}
+					if (action === "clear") {
+						replaceShieldConfig({ ...shieldConfig, allowedDomains: [], deniedDomains: [] });
+						persistShield();
+						ctx.ui.notify("Frosty Shield egress allowlist and denylist cleared.", "info");
+						return;
+					}
+					ctx.ui.notify(
+						[
+							"Frosty Shield Egress Policy:",
+							`  Allowlist: ${shieldConfig.allowedDomains.length > 0 ? shieldConfig.allowedDomains.join(", ") : "(unrestricted except metadata/exfil sinks)"}`,
+							`  Denylist:  ${shieldConfig.deniedDomains.length > 0 ? shieldConfig.deniedDomains.join(", ") : "(none)"}`,
+						].join("\n"),
+						"info",
+					);
+					return;
+				}
+
+				if (sub === "posture" || sub === "audit") {
+					const report = auditSecurityPosture({
+						settings: pi.pi.settings,
+						shieldConfig,
+						cwd: ctx.cwd,
+						env,
+						homeDir,
+					});
+					ctx.ui.notify(formatPostureReport(report), report.score < 70 ? "warning" : "info");
+					return;
+				}
+
+				if (sub === "reset") {
+					replaceShieldConfig({ ...envShield, allowOnce: false });
+					persistShield();
+					syncUI(ctx);
+					ctx.ui.notify(`Frosty Shield policy reset to defaults (mode: ${shieldConfig.mode}).`, "info");
+					return;
+				}
+
+				const counts = auditLedger.getCounts();
+				const chain = auditLedger.verify();
+				ctx.ui.notify(
+					[
+						"Frosty Shield Status:",
+						`  Mode: ${shieldConfig.mode}${shieldConfig.allowOnce ? " (one-shot override ARMED)" : ""}`,
+						`  Events: ${counts.total} total (${counts.blocked} blocked, ${counts.warned} warned, ${counts.sanitized} sanitized, ${counts.overridden} overridden)`,
+						`  Audit chain: ${chain.valid ? `VERIFIED (${chain.checked} records)` : `TAMPER ALERT: ${chain.reason}`}`,
+						`  Allowed rules:   ${shieldConfig.allowedRules.length > 0 ? shieldConfig.allowedRules.join(", ") : "(none)"}`,
+						`  Allowed paths:   ${shieldConfig.allowedPaths.length > 0 ? shieldConfig.allowedPaths.join(", ") : "(workspace default)"}`,
+						`  Allowed domains: ${shieldConfig.allowedDomains.length > 0 ? shieldConfig.allowedDomains.join(", ") : "(default)"}`,
+						`  Denied domains:  ${shieldConfig.deniedDomains.length > 0 ? shieldConfig.deniedDomains.join(", ") : "(none)"}`,
+					].join("\n"),
+					"info",
+				);
+			},
+		});
+
+		pi.registerCommand("scan", {
+			description: "Run Frosty Shield static security scan (secrets, SAST, Trojan Source, SARIF export)",
+			getArgumentCompletions(prefix: string) {
+				const opts = ["--staged", "--sarif"];
+				const trimmed = prefix.trimStart();
+				if (trimmed.includes(" ")) return null;
+				return opts.filter(o => o.startsWith(trimmed)).map(o => ({ value: o, label: o }));
+			},
+			async handler(args: string, ctx: ExtensionContext) {
+				lastCtx = ctx;
+				const tokens = args.trim().split(/\s+/).filter(Boolean);
+				let stagedOnly = false;
+				let sarifPath: string | undefined;
+				let targetPath: string | undefined;
+
+				for (let i = 0; i < tokens.length; i++) {
+					const tok = tokens[i]!;
+					if (tok === "--staged") {
+						stagedOnly = true;
+					} else if (tok === "--sarif") {
+						sarifPath = tokens[++i];
+						if (!sarifPath) {
+							ctx.ui.notify("Usage: /scan [path] [--staged] [--sarif <output.sarif>]", "warning");
+							return;
+						}
+					} else if (!tok.startsWith("-")) {
+						targetPath = tok;
+					}
+				}
+
+				const result = scanWorkspaceSecurity({ cwd: ctx.cwd, targetPath, stagedOnly });
+				let report = formatScanReport(result);
+
+				if (sarifPath) {
+					const resolvedSarif = path.resolve(ctx.cwd, sarifPath);
+					fs.mkdirSync(path.dirname(resolvedSarif), { recursive: true });
+					fs.writeFileSync(
+						resolvedSarif,
+						`${JSON.stringify(scanFindingsToSarif(result.findings), null, 2)}\n`,
+						"utf8",
+					);
+					report += `\n  SARIF 2.1.0 exported to: ${resolvedSarif}`;
+				}
+
+				const hasHighOrCrit = result.findings.some(f => f.severity === "critical" || f.severity === "high");
+				ctx.ui.notify(report, hasHighOrCrit ? "warning" : "info");
+			},
+		});
+
+		pi.registerCommand("audit", {
+			description: "Inspect, cryptographically verify, and export the Frosty Shield hash-chained security audit log",
+			getArgumentCompletions(prefix: string) {
+				const subcommands = ["summary", "tail", "verify", "sink", "export", "clear"];
+				const trimmed = prefix.trimStart();
+				if (trimmed.includes(" ")) return null;
+				return subcommands.filter(c => c.startsWith(trimmed)).map(c => ({ value: c, label: c }));
+			},
+			async handler(args: string, ctx: ExtensionContext) {
+				lastCtx = ctx;
+				const tokens = args.trim().split(/\s+/).filter(Boolean);
+				const sub = (tokens[0] ?? "summary").toLowerCase();
+
+				if (sub === "verify") {
+					const fileArg = tokens[1];
+					const verification = fileArg ? verifyAuditLogFile(path.resolve(ctx.cwd, fileArg)) : auditLedger.verify();
+					ctx.ui.notify(
+						verification.valid
+							? `Frosty Audit Chain VERIFIED: ${verification.checked} record(s) intact (SHA-256 chain valid).`
+							: `Frosty Audit Chain FAILED at seq ${verification.brokenAtSeq ?? "?"}: ${verification.reason}`,
+						verification.valid ? "info" : "error",
+					);
+					return;
+				}
+
+				if (sub === "tail") {
+					const limit = Math.max(1, Number.parseInt(tokens[1] ?? "10", 10) || 10);
+					const recent = auditLedger.getRecent(limit);
+					if (recent.length === 0) {
+						ctx.ui.notify("Frosty Audit Log is empty (no security events recorded in this session).", "info");
+						return;
+					}
+					const lines = recent.map(
+						r =>
+							`#${r.seq} [${r.action.toUpperCase()}] [${r.severity.toUpperCase()}] ${r.ruleId} (${r.agentKind}:${r.toolName}) — ${r.title} (${r.hash.slice(0, 12)}…)`,
+					);
+					ctx.ui.notify(`Recent Frosty Shield audit records (${recent.length}):\n${lines.join("\n")}`, "info");
+					return;
+				}
+
+				if (sub === "sink") {
+					const sinkArg = tokens[1];
+					if (!sinkArg) {
+						ctx.ui.notify(
+							`Frosty Audit JSONL sink: ${auditLedger.sinkPath ?? "(disabled — pass /audit sink <file.jsonl> to enable)"}`,
+							"info",
+						);
+						return;
+					}
+					if (sinkArg.toLowerCase() === "off" || sinkArg.toLowerCase() === "none") {
+						replaceShieldConfig({ ...shieldConfig, auditLogPath: undefined });
+						persistShield();
+						ctx.ui.notify("Frosty Audit JSONL file sink disabled.", "info");
+						return;
+					}
+					const resolved = path.resolve(ctx.cwd, sinkArg);
+					replaceShieldConfig({ ...shieldConfig, auditLogPath: resolved });
+					persistShield();
+					ctx.ui.notify(`Frosty Audit JSONL sink set to: ${resolved}`, "info");
+					return;
+				}
+
+				if (sub === "export") {
+					const format = (tokens[1] ?? "json").toLowerCase();
+					const outFile = tokens[2];
+					if (!outFile || (format !== "json" && format !== "sarif")) {
+						ctx.ui.notify("Usage: /audit export <json|sarif> <output-file>", "warning");
+						return;
+					}
+					const resolved = path.resolve(ctx.cwd, outFile);
+					fs.mkdirSync(path.dirname(resolved), { recursive: true });
+					const payload =
+						format === "sarif" ? auditRecordsToSarif(auditLedger.getRecords()) : auditLedger.getRecords();
+					fs.writeFileSync(resolved, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+					ctx.ui.notify(
+						`Exported ${auditLedger.getRecords().length} audit record(s) (${format.toUpperCase()}) to ${resolved}.`,
+						"info",
+					);
+					return;
+				}
+
+				if (sub === "clear") {
+					auditLedger.clear();
+					syncUI(ctx);
+					ctx.ui.notify("In-memory Frosty Shield audit log cleared.", "info");
+					return;
+				}
+
+				const counts = auditLedger.getCounts();
+				const chain = auditLedger.verify();
+				ctx.ui.notify(
+					[
+						"Frosty Security Audit Ledger:",
+						`  Records: ${counts.total} (blocked: ${counts.blocked}, warned: ${counts.warned}, sanitized: ${counts.sanitized}, overridden: ${counts.overridden})`,
+						`  Integrity: ${chain.valid ? "VALID SHA-256 hash chain" : `INVALID (${chain.reason})`}`,
+						`  JSONL sink: ${auditLedger.sinkPath ?? "(session-only; set with /audit sink <path>)"}`,
+						"  Commands: /audit tail [N] | /audit verify [file] | /audit export <json|sarif> <file> | /audit sink <file|off>",
+					].join("\n"),
+					chain.valid ? "info" : "error",
 				);
 			},
 		});
@@ -515,6 +976,8 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 				leanInclude = [];
 				leanExclude = [];
 				savedFullTools = undefined;
+				replaceShieldConfig({ ...envShield, allowOnce: false });
+				auditLedger.clear();
 				syncNativeCostGateSettings(pi.pi.settings, budget);
 				if (leanEnabled) await applyLeanState(ctx);
 				else syncUI(ctx);
@@ -545,6 +1008,7 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 			if (ctx.agent.kind !== "sub") {
 				ctx.ui.setStatus("frosty-budget", undefined);
 				ctx.ui.setStatus("frosty-lean", undefined);
+				ctx.ui.setStatus("frosty-shield", undefined);
 			}
 		});
 
@@ -565,16 +1029,131 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 			}
 		});
 
-		pi.on("tool_call", async (_event, ctx) => {
-			if (ctx.agent.kind === "sub") return;
-			lastCtx = ctx;
-			const { evaluation, blocked } = checkBudgetState(ctx);
-			if (blocked && evaluation.exceededReason) {
+		pi.on("tool_call", async (event, ctx) => {
+			if (ctx.agent.kind !== "sub") {
+				lastCtx = ctx;
+				const { evaluation, blocked } = checkBudgetState(ctx);
+				if (blocked && evaluation.exceededReason) {
+					return {
+						block: true,
+						reason: `Frosty session ${evaluation.exceededReason}. Inform the user and stop calling tools.`,
+					};
+				}
+			}
+
+			// Frosty Shield runtime enforcement applies to BOTH main agent AND subagents.
+			const evaluation = evaluateToolCallSecurity(event, {
+				cwd: ctx.cwd,
+				config: shieldConfig,
+				homeDir,
+			});
+			const sessionId = ctx.sessionManager.getSessionId();
+			const agentKind = ctx.agent.kind === "sub" ? "sub" : "main";
+
+			if (evaluation.blockingFindings.length > 0) {
+				if (shieldConfig.allowOnce) {
+					shieldConfig.allowOnce = false;
+					for (const finding of evaluation.blockingFindings) {
+						const rec = auditLedger.record({
+							sessionId,
+							agentKind,
+							toolName: event.toolName,
+							action: "allowed-override",
+							finding,
+						});
+						persistAuditRecord(rec, ctx);
+					}
+					if (ctx.agent.kind !== "sub") {
+						ctx.ui.notify(
+							`Frosty Shield one-shot override consumed for ${event.toolName} (${evaluation.blockingFindings.map(f => f.ruleId).join(", ")}).`,
+							"warning",
+						);
+						syncUI(ctx);
+					}
+					return undefined;
+				}
+
+				for (const finding of evaluation.blockingFindings) {
+					const rec = auditLedger.record({
+						sessionId,
+						agentKind,
+						toolName: event.toolName,
+						action: "blocked",
+						finding,
+					});
+					persistAuditRecord(rec, ctx);
+				}
+
+				const primary = evaluation.blockingFindings[0]!;
+				const ruleList = Array.from(new Set(evaluation.blockingFindings.map(f => f.ruleId))).join(", ");
+				if (ctx.agent.kind !== "sub") {
+					ctx.ui.notify(
+						`Frosty Shield BLOCKED ${event.toolName} [${ruleList}]: ${primary.title}${primary.evidence ? ` (${primary.evidence})` : ""}. Run /shield allow-once to permit once.`,
+						"error",
+					);
+					syncUI(ctx);
+				}
 				return {
 					block: true,
-					reason: `Frosty session ${evaluation.exceededReason}. Inform the user and stop calling tools.`,
+					reason: `Frosty Shield blocked ${event.toolName} [${ruleList}]: ${primary.title}. ${primary.remediation ?? "Do not attempt to bypass this guardrail."} Inform the user — they can run /shield allow-once if intentional.`,
 				};
 			}
+
+			if (evaluation.findings.length > 0) {
+				for (const finding of evaluation.findings) {
+					const rec = auditLedger.record({
+						sessionId,
+						agentKind,
+						toolName: event.toolName,
+						action: "warned",
+						finding,
+					});
+					persistAuditRecord(rec, ctx);
+				}
+				const primary = evaluation.findings[0]!;
+				if (ctx.agent.kind !== "sub") {
+					ctx.ui.notify(
+						`Frosty Shield warning on ${event.toolName} [${primary.ruleId}]: ${primary.title}`,
+						"warning",
+					);
+					syncUI(ctx);
+				}
+			}
+			return undefined;
+		});
+
+		pi.on("tool_result", async (event, ctx) => {
+			const res = evaluateToolResultSecurity(event.toolName, event.content, shieldConfig);
+			if (res.findings.length === 0) return undefined;
+
+			const sessionId = ctx.sessionManager.getSessionId();
+			const agentKind = ctx.agent.kind === "sub" ? "sub" : "main";
+			const action = res.modified ? "sanitized" : "warned";
+
+			for (const finding of res.findings) {
+				const rec = auditLedger.record({
+					sessionId,
+					agentKind,
+					toolName: event.toolName,
+					action,
+					finding,
+				});
+				persistAuditRecord(rec, ctx);
+			}
+
+			if (ctx.agent.kind !== "sub") {
+				const rules = Array.from(new Set(res.findings.map(f => f.ruleId))).join(", ");
+				ctx.ui.notify(
+					`Frosty Shield ${res.modified ? "sanitized" : "flagged"} untrusted output from ${event.toolName} [${rules}].`,
+					"warning",
+				);
+				syncUI(ctx);
+			}
+
+			return {
+				...(res.modified && res.content ? { content: res.content } : {}),
+				...(res.additionalContext ? { additionalContext: res.additionalContext } : {}),
+			};
 		});
 
 		pi.on("turn_end", async (_event, ctx) => {
@@ -594,11 +1173,14 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 		pi.on("agent_end", async (_event, ctx) => {
 			if (ctx.agent.kind === "sub") return;
 			lastCtx = ctx;
-			// One-turn override expires once the agent turn finishes.
+			// One-turn overrides expire once the agent turn finishes.
 			overrideOnce = false;
+			shieldConfig.allowOnce = false;
 			syncUI(ctx);
 		});
 	};
 }
 
-export const createFrostyExtension: ExtensionFactory = createFrostyExtensionWithOptions();
+export const createFrostyExtension: ExtensionFactory = createFrostyExtensionWithOptions({
+	shareShieldWithSubagents: true,
+});

@@ -3667,6 +3667,13 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 					sourceId,
 				);
 				extensionsResult.extensions.push(loaded);
+				extensionsResult.preparedExtensions ??= [];
+				extensionsResult.preparedExtensions.push({
+					path: sourceId,
+					resolvedPath: sourceId,
+					factory: createFrostyExtension,
+					error: null,
+				});
 			}
 		}
 		// File custom tools load per cwd: each cwd this session is scoped to gets one
