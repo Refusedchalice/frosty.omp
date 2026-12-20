@@ -46,7 +46,7 @@ import { syncOpenAIResponsesHistoryTexts } from "@oh-my-pi/pi-ai/utils";
 import { markSideRequestStart } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { writesToolCallsAsText } from "@oh-my-pi/pi-ai/utils/stream-markup-healing";
 import { FALLBACK_DIALECT, preferredDialect } from "@oh-my-pi/pi-catalog/identity";
-import { $env, isInteractiveHost } from "@oh-my-pi/pi-utils/env";
+import { $env, isBunTestRuntime, isInteractiveHost } from "@oh-my-pi/pi-utils/env";
 import { getAgentDir, getHistoryDbPath, getModelDbPath, getProjectDir } from "@oh-my-pi/pi-utils/dirs";
 import * as logger from "@oh-my-pi/pi-utils/logger";
 import * as postmortem from "@oh-my-pi/pi-utils/postmortem";
@@ -65,6 +65,8 @@ import {
 import { AsyncJobManager, type AsyncJobManagerApi } from "./async";
 import { AutoLearnController, buildAutoLearnInstructions } from "./autolearn/controller";
 import { createAutoresearchExtension } from "./autoresearch";
+import { createFrostyExtension } from "./frosty";
+import { createBuiltinPersistentModeExtension } from "./persistent-mode";
 import { loadCapability, reset as resetCapabilities } from "./capability";
 import {
 	MAIN_AGENT_RULE_NAME,
@@ -3629,6 +3631,42 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 						error: null,
 					});
 				}
+			}
+		}
+		// frosty.omp built-in extensions: persistent mode (rebindable so read-only
+		// persistent_team specialists inherit the defense-in-depth tool_call guard)
+		// and Frosty QoL guardrails (/budget, /lean, /spend, /frosty, quiet idle recap).
+		if (!restrictToolNames && (!isBunTestRuntime() || process.env.FROSTY_OMP === "1")) {
+			const hasExternalPersistent = extensionsResult.extensions.some(ext => ext.tools.has("persistent_start"));
+			if (!hasExternalPersistent) {
+				const sourceId = `<inline-${nextInlineExtensionIndex++}>`;
+				const loaded = await loadExtensionFromFactory(
+					createBuiltinPersistentModeExtension,
+					cwd,
+					eventBus,
+					extensionsResult.runtime,
+					sourceId,
+				);
+				extensionsResult.extensions.push(loaded);
+				extensionsResult.preparedExtensions ??= [];
+				extensionsResult.preparedExtensions.push({
+					path: sourceId,
+					resolvedPath: sourceId,
+					factory: createBuiltinPersistentModeExtension,
+					error: null,
+				});
+			}
+			const hasFrosty = extensionsResult.extensions.some(ext => ext.commands.has("frosty"));
+			if (!hasFrosty) {
+				const sourceId = `<inline-${nextInlineExtensionIndex++}>`;
+				const loaded = await loadExtensionFromFactory(
+					createFrostyExtension,
+					cwd,
+					eventBus,
+					extensionsResult.runtime,
+					sourceId,
+				);
+				extensionsResult.extensions.push(loaded);
 			}
 		}
 		// File custom tools load per cwd: each cwd this session is scoped to gets one

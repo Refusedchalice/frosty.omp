@@ -14,6 +14,7 @@ import type { TspSpan, TspText } from "@oh-my-pi/pi-wire";
 import type { VersionUpdate } from "../../modes/view-model/prompt/welcome";
 import "../styles/welcome";
 import { INTRO_MS } from "./logo";
+import { displayWelcomeVersion } from "../../frosty/version";
 import { isNewTip, type TipKeyStyle, tipText } from "./tips";
 
 export type { VersionUpdate };
@@ -92,7 +93,7 @@ export function Welcome(props: WelcomeProps): JSXNode {
 						role="omp.welcome.version"
 						spans={() => {
 							const update = props.update();
-							const version: TspSpan = { t: `v${props.version()}`, s: "dim mono" };
+							const version: TspSpan = { t: displayWelcomeVersion(props.version()), s: "dim mono" };
 							return update ? [version, ...updateSpans(update)] : [version];
 						}}
 						wrap="none"

@@ -24,6 +24,7 @@ import * as postmortem from "@oh-my-pi/pi-utils/postmortem";
 import { fuzzyFilter } from "./utils/fuzzy";
 import chalk from "@oh-my-pi/pi-utils/chalk";
 import { reset as resetCapabilities } from "./capability";
+import { displayVersion, isFrostyBrand } from "./frosty/version";
 import {
 	type Args,
 	reportInvalidFlagValues,
@@ -1822,7 +1823,7 @@ export async function runRootCommand(
 		const notifs: (InteractiveModeNotify | null)[] = [];
 
 		if (parsedArgs.version) {
-			writeStartupNotice(parsedArgs, `${VERSION}\n`);
+			writeStartupNotice(parsedArgs, `${displayVersion(VERSION)}\n`);
 			process.exit(0);
 		}
 
@@ -2694,7 +2695,9 @@ export async function runRootCommand(
 				input: rpcInput,
 			});
 		} else if (isInteractive) {
-			const versionCheckPromise = checkForNewVersion(VERSION).catch(() => undefined);
+			const versionCheckPromise = isFrostyBrand()
+				? Promise.resolve(undefined)
+				: checkForNewVersion(VERSION).catch(() => undefined);
 			// Routed through the TUI: the startup capture owns the terminal, and the first paint would wipe stdout.
 			notifs.push(
 				buildModelScopeNotification(
