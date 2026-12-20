@@ -726,6 +726,41 @@ describe("ProcessTerminalInput terminal quirks", () => {
 			expect(h.input.columns).toBe(140);
 			expect(h.resizes).toEqual([[140, 30]]);
 		});
+
+		it("settles to the native Windows console reader size instead of frozen stdout (#22990)", async () => {
+			let deliverData: ((text: string) => void) | undefined;
+			let deliverResize: ((columns: number, rows: number) => void) | undefined;
+			const h = setup({
+				env: HERDR,
+				platform: "win32",
+				nativeWindowsConsole: true,
+				consoleMode: {
+					enable: () => 7,
+					restore: () => {},
+					read: (onData, onResize) => {
+						deliverData = onData;
+						deliverResize = onResize;
+						return () => {};
+					},
+				},
+			});
+			const done = h.input.start();
+			deliverData!(`${DA1}${DA1}${DA1}`);
+			await done;
+			deliverData!("\x1b[?2048;2$y");
+			deliverData!("\x1b[48;30;100;600;1000t");
+			// Native Windows ConPTY resize arrives through the console reader while stdout stays frozen at 100×30.
+			deliverResize!(90, 30);
+			deliverData!("\x1b[48;30;90;600;900t");
+			h.clock.advance(600);
+			expect([h.input.rows, h.input.columns]).toEqual([30, 90]);
+
+			// A later Herdr peek report without a console resize still snaps back to the real 90×30 console size.
+			deliverData!("\x1b[48;20;80;400;800t");
+			expect([h.input.rows, h.input.columns]).toEqual([20, 80]);
+			h.clock.advance(600);
+			expect([h.input.rows, h.input.columns]).toEqual([30, 90]);
+		});
 	});
 
 	it("refreshes tmux's background cache from the outer terminal before asking it", async () => {

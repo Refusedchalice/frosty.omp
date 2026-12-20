@@ -295,6 +295,8 @@ export class ProcessTerminalInput implements TerminalInput {
 	#savedConsoleMode: number | null = null;
 	/** Stops the native console reader that replaces `stdin` reads (see {@link ConsoleMode.read}). */
 	#stopConsoleReader: (() => void) | null = null;
+	/** Latest size delivered by the native Windows console reader (preferred over frozen `stdout.columns`/`rows`; #22990). */
+	#consoleSize: { columns: number; rows: number } | null = null;
 	#progress = false;
 	#cancelProgress: (() => void) | null = null;
 	/** The cursor shape last written; undefined until one is set (and after a stop restored the user's). */
@@ -451,7 +453,10 @@ export class ProcessTerminalInput implements TerminalInput {
 			this.#stopConsoleReader =
 				this.#consoleMode.read?.(
 					this.#onData,
-					(columns, rows) => this.#resize({ columns, rows }),
+					(columns, rows) => {
+						if (columns > 0 && rows > 0) this.#consoleSize = { columns, rows };
+						this.#resize({ columns, rows });
+					},
 					() => this.#disconnected("stdin failed"),
 				) ?? null;
 		}
@@ -638,6 +643,7 @@ export class ProcessTerminalInput implements TerminalInput {
 		this.#helloSent = false;
 		this.#graphemeClustering = false;
 		this.#alternateScroll = false;
+		this.#consoleSize = null;
 		this.#alternate = false;
 		this.#unicodeVersionPushed = false;
 		this.#graphemeStatus = null;
@@ -857,10 +863,10 @@ export class ProcessTerminalInput implements TerminalInput {
 		this.#resize(this.#osSize());
 	};
 
-	/** The pty size, keeping the current dimension where stdout reports none. */
+	/** The pty size, preferring the native console reader's latest size and keeping the current dimension where none is reported. */
 	#ptySize(): { columns: number; rows: number } {
-		const columns = this.#stdout.columns;
-		const rows = this.#stdout.rows;
+		const columns = this.#consoleSize?.columns ?? this.#stdout.columns;
+		const rows = this.#consoleSize?.rows ?? this.#stdout.rows;
 		return {
 			columns: columns && columns > 0 ? columns : this.#size.columns,
 			rows: rows && rows > 0 ? rows : this.#size.rows,
