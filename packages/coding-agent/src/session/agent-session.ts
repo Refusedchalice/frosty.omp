@@ -3676,6 +3676,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 					{ deliverAs: message.deliverAs },
 				);
 			},
+			onGoalPauseChange: paused => {
+				this.#todo.setGoalPausedInCycle(paused);
+			},
 		});
 		this.#cancelExitRecorder = postmortem.register(`agent-session:${this.sessionManager.getSessionId()}`, reason => {
 			this.#recordSessionExit(reason);

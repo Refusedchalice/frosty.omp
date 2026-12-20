@@ -180,4 +180,50 @@ describe("AgentSession todo reminder self-continuation suppression", () => {
 		await stop();
 		expect(reminders).toEqual([1, 2]);
 	});
+
+	it("suppresses stop-time reminders in the cycle where a goal is paused, and re-enables them on resume", async () => {
+		await session.goalRuntime.createGoal({ objective: "Ship the release" });
+		await session.goalRuntime.pauseGoal();
+		const continueSpy = vi.spyOn(session.agent, "continue").mockResolvedValue();
+
+		await stop("Paused the goal because I am blocked on credentials.");
+		expect(reminders).toEqual([]);
+		expect(reminderEntry()).toBeUndefined();
+		expect(continueSpy).not.toHaveBeenCalled();
+
+		await session.goalRuntime.resumeGoal();
+		await stop("Working on the next step.");
+		expect(reminders).toEqual([1]);
+		expect(continueSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not suppress reminders on a later prompt cycle while a goal remains parked", async () => {
+		await session.goalRuntime.createGoal({ objective: "Ship the release" });
+		await session.goalRuntime.pauseGoal();
+		const continueSpy = vi.spyOn(session.agent, "continue").mockResolvedValue();
+		const promptSpy = vi.spyOn(session.agent, "prompt").mockResolvedValue();
+
+		await stop("Goal paused.");
+		expect(reminders).toEqual([]);
+		expect(continueSpy).not.toHaveBeenCalled();
+
+		// Starting a new user prompt resets the cycle even though the goal stays paused.
+		await session.prompt("Do an unrelated task");
+		expect(promptSpy).toHaveBeenCalledTimes(1);
+
+		await stop("Finished part of the unrelated task.");
+		expect(reminders).toEqual([1]);
+		expect(continueSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not suppress reminders when an active goal is auto-paused on session resume", async () => {
+		await session.goalRuntime.createGoal({ objective: "Ship the release" });
+		const resumed = await session.goalRuntime.onThreadResumed();
+		expect(resumed?.goal.status).toBe("paused");
+		const continueSpy = vi.spyOn(session.agent, "continue").mockResolvedValue();
+
+		await stop("Continuing work after resuming the session.");
+		expect(reminders).toEqual([1]);
+		expect(continueSpy).toHaveBeenCalledTimes(1);
+	});
 });

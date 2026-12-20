@@ -116,6 +116,7 @@ export class TodoTracker {
 	#phases: TodoPhase[] = [];
 	#reminderCount = 0;
 	#reminderAwaitingProgress = false;
+	#goalPausedInCycle = false;
 	#mutationsSinceLastTouch = 0;
 	#midRunNudgeCount = 0;
 
@@ -152,8 +153,14 @@ export class TodoTracker {
 	resetCycle(): void {
 		this.#reminderCount = 0;
 		this.#reminderAwaitingProgress = false;
+		this.#goalPausedInCycle = false;
 		this.#mutationsSinceLastTouch = 0;
 		this.#midRunNudgeCount = 0;
+	}
+
+	/** Suppresses or re-enables stop-time reminders for the current prompt cycle when a goal pauses or resumes. */
+	setGoalPausedInCycle(paused: boolean): void {
+		this.#goalPausedInCycle = paused;
 	}
 
 	/** Records a completed tool result before asynchronous event processing begins. */
@@ -257,7 +264,7 @@ export class TodoTracker {
 	/** Checks a terminal assistant turn and schedules continuation for incomplete todos. */
 	async checkCompletion(message: AssistantMessage): Promise<boolean> {
 		if (this.#host.consumeLastServedToolChoiceLabel() === "user-force") return false;
-		if (this.#host.planModeEnabled() || this.#host.goalBudgetLimited()) return false;
+		if (this.#host.planModeEnabled() || this.#host.goalBudgetLimited() || this.#goalPausedInCycle) return false;
 		if (this.#reminderAwaitingProgress) {
 			logger.debug("Todo completion: prior reminder still awaiting agent action; staying silent", {
 				attempt: this.#reminderCount,

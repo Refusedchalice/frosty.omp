@@ -16,6 +16,8 @@ export interface GoalRuntimeHost {
 		content: string;
 		deliverAs?: "steer" | "followUp" | "nextTurn";
 	}): Promise<void>;
+	/** Notifies the session when a goal enters or leaves a live pause (not thread-resume auto-pause). */
+	onGoalPauseChange?(paused: boolean): void;
 	now?(): number;
 }
 
@@ -265,6 +267,7 @@ export class GoalRuntime {
 			this.#clearActiveAccounting();
 			this.#budgetReportedFor = undefined;
 			await this.#commitState(cloned, { persist: "goal_paused" });
+			this.#host.onGoalPauseChange?.(true);
 		});
 	}
 
@@ -274,6 +277,7 @@ export class GoalRuntime {
 		if (options?.preserveActiveGoal && state.enabled && state.goal.status === "active") {
 			this.#markActiveAccounting(state.goal, true);
 			await this.#commitState(state, { emit: true });
+			this.#host.onGoalPauseChange?.(false);
 			return state;
 		}
 		if (state.goal.status === "active") {
@@ -283,6 +287,8 @@ export class GoalRuntime {
 			this.#clearActiveAccounting();
 			this.#budgetReportedFor = undefined;
 			await this.#commitState(state, { persist: "goal_paused" });
+			// Auto-pausing on session resume must not suppress todo reminders for subsequent unrelated work.
+			this.#host.onGoalPauseChange?.(false);
 			return state;
 		}
 		if (state.enabled && isAccountingStatus(state.goal)) {
@@ -291,6 +297,7 @@ export class GoalRuntime {
 			this.#clearActiveAccounting();
 		}
 		await this.#commitState(state, { emit: true });
+		this.#host.onGoalPauseChange?.(false);
 		return state;
 	}
 
@@ -404,6 +411,7 @@ export class GoalRuntime {
 			this.#budgetReportedFor = undefined;
 			this.#markActiveAccounting(state.goal);
 			await this.#commitState(state, { persist: "goal" });
+			this.#host.onGoalPauseChange?.(false);
 			return state;
 		});
 	}
@@ -422,6 +430,7 @@ export class GoalRuntime {
 			this.#budgetReportedFor = undefined;
 			this.#markActiveAccounting(state.goal);
 			await this.#commitState(state, { persist: "goal" });
+			this.#host.onGoalPauseChange?.(false);
 			return state;
 		});
 	}
@@ -440,6 +449,7 @@ export class GoalRuntime {
 			this.#budgetReportedFor = undefined;
 			this.#markActiveAccounting(state.goal);
 			await this.#commitState(state, { persist: "goal" });
+			this.#host.onGoalPauseChange?.(false);
 			return state;
 		});
 	}
@@ -459,6 +469,9 @@ export class GoalRuntime {
 			this.#clearActiveAccounting();
 			this.#budgetReportedFor = undefined;
 			await this.#commitState(state, { persist: "goal_paused" });
+			if (state.goal.status === "paused") {
+				this.#host.onGoalPauseChange?.(true);
+			}
 			return state;
 		});
 	}
@@ -477,6 +490,7 @@ export class GoalRuntime {
 				state: { ...state, enabled: false, goal: dropped },
 			});
 			await this.#commitState(undefined, { persist: "none", emit: false });
+			this.#host.onGoalPauseChange?.(false);
 			return dropped;
 		});
 	}
