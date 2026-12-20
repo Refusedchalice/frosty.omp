@@ -7503,6 +7503,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	 */
 	#endLoop(event: AgentEndEvent, activeMessages: AgentMessage[], loopEpoch: number, options?: LoopEndOptions): void {
 		this.#settledAgentEnd = event;
+		// Disposal already closed any open run and emitted session_shutdown; a cut-off
+		// loop unwinding during #doDispose() must not reopen #runActive or emit agent_pause (#23596).
+		if (this.#isDisposed) return;
 		// Maintenance awaits before routing, and a wake, steer or scheduled continuation can
 		// start the next loop meanwhile. Its `agent_start` already told subscribers the run
 		// goes on, so this end folds into the run instead of being announced after it;
@@ -7521,7 +7524,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	#openRun(): void {
-		if (this.#runActive) return;
+		if (this.#runActive || this.#isDisposed) return;
 		this.#runActive = true;
 		this.#runEnded = Promise.withResolvers<void>();
 		this.#emitRunState("running");

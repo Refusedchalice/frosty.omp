@@ -3336,18 +3336,20 @@ async function driveSessionToResult(
 		};
 		const settle = async (): Promise<void> => {
 			let asyncPendingNoticeSent = false;
-			while (!abortSignal.aborted) {
+			while (!abortSignal.aborted && !session.isDisposed) {
 				if (!monitor.yieldCalled()) {
 					await runYieldLadder();
 					if (
-						!monitor.yieldCalled() &&
-						(monitor.budgetStopRequested() || session.getLastAssistantMessage()?.stopReason === "error")
+						session.isDisposed ||
+						(!monitor.yieldCalled() &&
+							(monitor.budgetStopRequested() || session.getLastAssistantMessage()?.stopReason === "error"))
 					)
 						break;
 				}
 				// Let the parked yield's turn-stop session abort settle before
 				// prompting again (mirrors waitForBudgetStop).
 				await awaitAbortable(monitor.waitForYieldTurnStop());
+				if (session.isDisposed) break;
 				const yielded = monitor.yieldCalled();
 				// A turn that failed would fail the reminder too: leave the jobs to settle passively.
 				if (pendingJobs?.mode === "block" && session.getLastAssistantMessage()?.stopReason !== "error") {
@@ -3426,7 +3428,13 @@ async function driveSessionToResult(
 			const delivered = structured
 				? monitor.yieldCalled()
 				: session.getLastAssistantMessage()?.stopReason === "stop";
-			if (!delivered || monitor.hasUnansweredToolResult() || abortSignal.aborted || monitor.budgetStopRequested()) {
+			if (
+				!delivered ||
+				monitor.hasUnansweredToolResult() ||
+				abortSignal.aborted ||
+				session.isDisposed ||
+				monitor.budgetStopRequested()
+			) {
 				break;
 			}
 			if (stepReports) {

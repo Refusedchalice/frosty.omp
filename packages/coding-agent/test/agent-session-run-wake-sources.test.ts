@@ -7,6 +7,7 @@ import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-sessi
 import type { AgentSessionHandle } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { ASYNC_RESULT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/async-job-delivery";
 import { TAN_RESULT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/transcript/messages";
+import { postmortem } from "@oh-my-pi/pi-utils";
 import { useSessionHarness } from "./helpers/agent-session-8";
 
 describe("AgentSession run held open by a child agent or an owned job", () => {
@@ -339,5 +340,64 @@ describe("AgentSession run held open by a child agent or an owned job", () => {
 
 		expect(runEvents).toEqual(["end"]);
 		expect(runStates).toEqual(["running", "idle"]);
+	});
+
+	it("keeps isRunActive false when disposed mid-tool-call (#23596)", async () => {
+		const toolStarted = Promise.withResolvers<void>();
+		let toolTurn = 0;
+		const { session: child } = harness.create({
+			mock: {
+				handler: () => {
+					toolTurn++;
+					if (toolTurn === 1) {
+						return {
+							content: [{ type: "toolCall", id: "call-slow", name: "slow_bash", arguments: {} }],
+						};
+					}
+					return { content: ["done"] };
+				},
+			},
+			tools: [
+				{
+					name: "slow_bash",
+					label: "Slow Bash",
+					description: "Blocks until aborted",
+					parameters: { type: "object", properties: {} } as any,
+					async execute(_id, _params, signal) {
+						toolStarted.resolve();
+						await new Promise<void>(resolve => {
+							if (signal?.aborted) {
+								resolve();
+								return;
+							}
+							signal?.addEventListener("abort", () => resolve(), { once: true });
+						});
+						return { content: [{ type: "text", text: "aborted" }], details: undefined };
+					},
+				},
+			],
+			settings: { "todo.enabled": false },
+			config: { agentId: "Sub", agentRegistry: registry },
+		});
+		const childStates: string[] = [];
+		child.subscribeRunState(state => childStates.push(state));
+
+		const promptPromise = child.prompt("Run slow bash").catch(() => {});
+		await toolStarted.promise;
+
+		await child.dispose({ reason: postmortem.Reason.EXIT });
+		await promptPromise;
+
+		expect(child.isDisposed).toBe(true);
+		expect(child.isRunActive).toBe(false);
+		expect(childStates.at(-1)).toBe("idle");
+
+		// Mirrors task/executor.ts settle(): must never spin when a session is disposed mid-call.
+		let spins = 0;
+		while (child.isRunActive && spins < 5) {
+			spins++;
+			await child.waitForRunEnd();
+		}
+		expect(spins).toBe(0);
 	});
 });
