@@ -20,6 +20,7 @@ import {
 	discoverRuleFromMarkdown,
 	calculateDepth,
 	createSourceMeta,
+	getProjectWalkDirs,
 	loadFilesFromDir,
 	mergeLoadResults,
 	scanSkillsFromDir,
@@ -140,17 +141,10 @@ export function getUserPathCandidates(ctx: LoadContext, ...segments: string[]): 
  */
 export function getProjectPathCandidates(ctx: LoadContext, ...segments: string[]): string[] {
 	const paths: string[] = [];
-	let current = ctx.cwd;
-	while (true) {
-		if (current !== ctx.home) {
-			for (const baseDir of AGENT_DIR_CANDIDATES) {
-				paths.push(path.join(current, baseDir, ...segments));
-			}
+	for (const dir of getProjectWalkDirs(ctx)) {
+		for (const baseDir of AGENT_DIR_CANDIDATES) {
+			paths.push(path.join(dir, baseDir, ...segments));
 		}
-		if (current === (ctx.repoRoot ?? ctx.home)) break;
-		const parent = path.dirname(current);
-		if (parent === current) break;
-		current = parent;
 	}
 	return paths;
 }

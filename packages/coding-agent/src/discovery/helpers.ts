@@ -58,6 +58,29 @@ export function getProjectPath(ctx: LoadContext, source: SourceId, subpath: stri
 }
 
 /**
+ * Walk up from `ctx.cwd` to `ctx.repoRoot ?? ctx.home`, skipping `ctx.home`.
+ * Uses canonical path comparison (`normalizePathForComparison`) so a symlinked
+ * `$HOME` (e.g. `/home -> /var/home`) is still recognized and skipped (#23128).
+ */
+export function getProjectWalkDirs(ctx: LoadContext): string[] {
+	const dirs: string[] = [];
+	const normalizedHome = normalizePathForComparison(ctx.home);
+	const stopTarget = normalizePathForComparison(ctx.repoRoot ?? ctx.home);
+	let current = ctx.cwd;
+	while (true) {
+		const normalizedCurrent = normalizePathForComparison(current);
+		if (normalizedCurrent !== normalizedHome) {
+			dirs.push(current);
+		}
+		if (normalizedCurrent === stopTarget) break;
+		const parent = path.dirname(current);
+		if (parent === current) break;
+		current = parent;
+	}
+	return dirs;
+}
+
+/**
  * Create source metadata for an item.
  */
 export function createSourceMeta(
