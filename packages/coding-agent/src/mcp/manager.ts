@@ -253,6 +253,8 @@ export interface MCPDiscoverOptions {
 	builtinTransforms?: MCPTransformContext;
 	/** The session's server allow-list (`mcp.allowedServers`, `--only-mcp`); omitted or empty: none applies. */
 	allowedServers?: readonly string[];
+	/** Extension IDs disabled in the active session settings (including `mcp:<name>` overlay entries). */
+	disabledExtensions?: readonly string[];
 	/** Called when MCP server connection state changes. */
 	onStatus?: (event: McpConnectionStatusEvent) => void;
 	/** Non-blocking discovery window in milliseconds; environment override wins. */
@@ -920,6 +922,7 @@ export class MCPManager implements MCPManagerApi {
 				extensionRoots: options?.extensionRoots,
 				builtinTransforms: options?.builtinTransforms,
 				allowedServers: options?.allowedServers,
+				disabledExtensions: options?.disabledExtensions,
 			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -1007,6 +1010,7 @@ export class MCPManager implements MCPManagerApi {
 			extensionRoots: options.extensionRoots,
 			builtinTransforms: options.builtinTransforms,
 			allowedServers: options.allowedServers,
+			disabledExtensions: options.disabledExtensions,
 		});
 		// Every server whose resolution depends on the flag: project-level ones
 		// known now, plus project-level ones the enabled load resolves.
@@ -1044,6 +1048,7 @@ export class MCPManager implements MCPManagerApi {
 			extensionRoots: options?.extensionRoots,
 			builtinTransforms: options?.builtinTransforms,
 			allowedServers: options?.allowedServers,
+			disabledExtensions: options?.disabledExtensions,
 		});
 		const browserConfigs: Record<string, MCPServerConfig> = {};
 		const browserSources: Record<string, SourceMeta> = {};
@@ -1928,6 +1933,7 @@ export class MCPManager implements MCPManagerApi {
 			extensionRoots: options?.extensionRoots,
 			builtinTransforms: options?.builtinTransforms,
 			allowedServers: options?.allowedServers,
+			disabledExtensions: options?.disabledExtensions,
 			activate: name,
 		});
 		const config = loaded.configs[name];

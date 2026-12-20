@@ -1418,8 +1418,9 @@ describe("AgyHost on-disk conversations", () => {
 			messages.push(parked.output, readResult(parked.output, "contents of big.txt"));
 			const answered = await run(host1, harness, messages, harness.geminiDir, "v1");
 			messages.push(answered.output);
-			expect(answered.output.providerPayload?.type).toBe("antigravityCli");
-			expect(answered.output.providerPayload?.checkpoint).toBeDefined();
+			const payload = answered.output.providerPayload;
+			expect(payload?.type).toBe("antigravityCli");
+			expect(payload?.type === "antigravityCli" ? payload.checkpoint : undefined).toBeDefined();
 
 			// Simulate switching to another provider for a turn, running /shake (collapsing the earlier toolExchange),
 			// and restarting into a brand-new host2 with no live memory ledger.

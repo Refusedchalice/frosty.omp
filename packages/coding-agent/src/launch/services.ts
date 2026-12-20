@@ -323,7 +323,7 @@ export async function listRegisteredServiceTags(signal: AbortSignal): Promise<Se
 	const { units } = await client.request({ op: "list", kind: SERVICE_KIND }, signal);
 	const tags = new Set<string>();
 	for (const unit of units) {
-		if (unit.pids.length > 0 || !TERMINAL_STATES.has(unit.state)) {
+		if (unit.pids.length > 0 || !TERMINAL_STATES[unit.state]) {
 			tags.add(serviceProcessTag(unit.scope, unit.key));
 		}
 	}
