@@ -149,4 +149,64 @@ describe("disabledExtensions runtime filtering", () => {
 			guard,
 		);
 	});
+
+	test("names declared package extensions after the package instead of src/index.ts (#23139)", async () => {
+		const caveman = path.join(project, "pkg-caveman");
+		const ysk = path.join(project, "pkg-ysk");
+		const multi = path.join(project, "pkg-multi");
+		const cavemanEntry = path.join(caveman, "src", "index.ts");
+		const yskEntry = path.join(ysk, "src", "index.ts");
+		const multiA = path.join(multi, "src", "alpha.ts");
+		const multiB = path.join(multi, "src", "beta", "index.ts");
+		await writeFiles(project, {
+			"pkg-caveman/package.json": JSON.stringify({
+				name: "omp-caveman",
+				omp: {
+					description: "Caveman terse mode",
+					extensions: ["./src/index.ts"],
+				},
+			}),
+			"pkg-caveman/src/index.ts": "export default function caveman() {}\n",
+			"pkg-ysk/package.json": JSON.stringify({
+				name: "omp-you-should-know",
+				omp: {
+					name: "you-should-know",
+					description: "Helpful hints",
+					extensions: ["./src/index.ts"],
+				},
+			}),
+			"pkg-ysk/src/index.ts": "export default function ysk() {}\n",
+			"pkg-multi/package.json": JSON.stringify({
+				name: "multi-ext",
+				omp: {
+					description: "Multi extension pack",
+					extensions: ["./src/alpha.ts", "./src/beta/index.ts"],
+				},
+			}),
+			"pkg-multi/src/alpha.ts": "export default function alpha() {}\n",
+			"pkg-multi/src/beta/index.ts": "export default function beta() {}\n",
+		});
+
+		const roots: EffectiveExtensionRoots = {
+			explicit: [],
+			mode: "merge",
+			configured: [caveman, ysk, multi],
+			configuredLevel: "project",
+		};
+		const rows = (await loadAllExtensions(project, [], roots)).filter(row => row.kind === "extension-module");
+		expect(rows.map(row => [row.id, row.name, row.description, row.state])).toEqual([
+			["extension-module:omp-caveman", "omp-caveman", "Caveman terse mode", "active"],
+			["extension-module:you-should-know", "you-should-know", "Helpful hints", "active"],
+			["extension-module:multi-ext/alpha", "multi-ext/alpha", "Multi extension pack", "active"],
+			["extension-module:multi-ext/beta", "multi-ext/beta", "Multi extension pack", "active"],
+		]);
+
+		// Disabling one src/index.ts package unloads only that package, not siblings.
+		const disabledIds = ["extension-module:omp-caveman", "extension-module:multi-ext/alpha"];
+		const loaded = await discoverExtensionPaths([...roots.configured], project, disabledIds);
+		expect(loaded).not.toContain(cavemanEntry);
+		expect(loaded).toContain(yskEntry);
+		expect(loaded).not.toContain(multiA);
+		expect(loaded).toContain(multiB);
+	});
 });

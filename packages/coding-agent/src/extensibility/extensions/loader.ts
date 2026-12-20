@@ -34,7 +34,7 @@ import { NATIVE_TODO_BACKEND } from "../../tools/settings";
 import { InternalUrlRouter } from "../../internal-urls/router";
 import { EventBus } from "../../utils/event-bus";
 import * as TypeBox from "../legacy-typebox";
-import { resolveExtensionDirectory } from "./directory-resolution";
+import { type ExtensionDirectoryEntry, resolveExtensionDirectory } from "./directory-resolution";
 import { installLegacyPiSpecifierShim, loadLegacyPiModule } from "../plugins/legacy-pi-compat";
 import { getEnabledPlugins, resolvePluginExtensionPaths } from "../plugins/loader";
 
@@ -688,6 +688,15 @@ async function discoverHooksInPackageRoot(root: string): Promise<string[]> {
  * native modules so the dashboard shows what the loader actually loads.
  */
 export interface PackageExtensionModule {
+	/**
+	 * Display and toggle name (`extension-module:<name>`): package name for
+	 * single-entry declared packages (`omp.name` ?? `package.json` `name`),
+	 * `<pkg>/<entry>` when a package declares multiple extensions, or the
+	 * path-derived name when no package name is declared.
+	 */
+	name: string;
+	/** Optional description from the package manifest (`omp.description` / `pi.description`). */
+	description?: string;
 	/** Entry file; a missing configured path keeps its resolved spelling so the loader reports it. */
 	path: string;
 	/** Plugin install scope, or the provenance of the configured paths. */
@@ -697,6 +706,13 @@ export interface PackageExtensionModule {
 	 * False for configured file paths, which load regardless of that list.
 	 */
 	toggleable: boolean;
+}
+
+function formatPackageModuleName(packageName: string | undefined, entryPath: string, entryCount: number): string {
+	const pkg = packageName?.trim();
+	if (!pkg) return getExtensionNameFromPath(entryPath);
+	if (entryCount <= 1) return pkg;
+	return `${pkg}/${getExtensionNameFromPath(entryPath)}`;
 }
 
 /**
@@ -714,8 +730,17 @@ export async function listPackageExtensionModules(
 	const modules: PackageExtensionModule[] = [];
 	if (options.plugins) {
 		for (const plugin of await getEnabledPlugins(cwd)) {
-			for (const entry of resolvePluginExtensionPaths(plugin)) {
-				modules.push({ path: entry, level: plugin.scope, toggleable: true });
+			const entries = resolvePluginExtensionPaths(plugin);
+			const packageName = plugin.manifest.name?.trim() || plugin.name;
+			const description = plugin.manifest.description?.trim() || undefined;
+			for (const entry of entries) {
+				modules.push({
+					name: formatPackageModuleName(packageName, entry, entries.length),
+					...(description ? { description } : {}),
+					path: entry,
+					level: plugin.scope,
+					toggleable: true,
+				});
 			}
 		}
 	}
@@ -732,13 +757,22 @@ export async function listPackageExtensionModules(
 		}
 
 		if (stat?.isDirectory()) {
-			for (const entry of resolveExtensionDirectory(resolved, CONFIGURED_EXTENSION_DIRECTORY_OPTIONS).files) {
-				modules.push({ path: entry, level, toggleable: true });
+			const resolution = resolveExtensionDirectory(resolved, CONFIGURED_EXTENSION_DIRECTORY_OPTIONS);
+			const resolvedEntries: readonly ExtensionDirectoryEntry[] =
+				resolution.entries ?? resolution.files.map(file => ({ path: file }));
+			for (const entry of resolvedEntries) {
+				modules.push({
+					name: formatPackageModuleName(entry.packageName, entry.path, entry.packageEntryCount ?? 1),
+					...(entry.description ? { description: entry.description } : {}),
+					path: entry.path,
+					level,
+					toggleable: true,
+				});
 			}
 			continue;
 		}
 
-		modules.push({ path: resolved, level, toggleable: false });
+		modules.push({ name: getExtensionNameFromPath(resolved), path: resolved, level, toggleable: false });
 	}
 	return modules;
 }
@@ -831,7 +865,7 @@ export async function discoverExtensionPaths(
 	// 3–4. Installed-plugin entries (ambient only), then explicitly configured
 	// paths. Configured file paths bypass the disabled-name filter.
 	for (const module of await listPackageExtensionModules(configuredPaths, cwd, { plugins: ambient })) {
-		if (module.toggleable && isDisabledName(getExtensionNameFromPath(module.path))) continue;
+		if (module.toggleable && isDisabledName(module.name)) continue;
 		await addPath(module.path);
 	}
 

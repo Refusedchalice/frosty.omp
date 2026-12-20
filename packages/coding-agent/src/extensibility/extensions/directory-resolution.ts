@@ -2,12 +2,26 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { hasFsCode, isEacces, isEnoent, isRecord } from "@oh-my-pi/pi-utils";
 
+/** Resolved extension entry file paired with optional package manifest metadata. */
+export interface ExtensionDirectoryEntry {
+	/** Resolved absolute path to the extension entry file. */
+	path: string;
+	/** Package display name from a declared manifest (`omp.name` / `pi.name`, else `package.json` `name`). */
+	packageName?: string;
+	/** Optional description from a declared manifest (`omp.description` / `pi.description`). */
+	description?: string;
+	/** Number of extension files resolved from the owning package manifest. */
+	packageEntryCount?: number;
+}
+
 /** Selected extension files and whether a manifest suppresses convention fallback. */
 export interface ExtensionDirectoryResolution {
 	/** Whether package.json declares a non-empty omp/pi extensions array. */
 	declared: boolean;
 	/** Existing files selected by the authoritative manifest or directory conventions. */
 	files: string[];
+	/** Per-file metadata preserving declared package manifest names and descriptions. */
+	entries?: ExtensionDirectoryEntry[];
 }
 
 /** Source-specific suffix, ordering, and error policies for extension discovery. */
@@ -69,8 +83,15 @@ function readDeclaredManifestEntries(
 	const manifest = isRecord(pkg) ? (pkg.omp ?? pkg.pi) : undefined;
 	const entries = isRecord(manifest) ? manifest.extensions : undefined;
 	if (!Array.isArray(entries) || entries.length === 0) {
-		return { declared: false, files: [] };
+		return { declared: false, files: [], entries: [] };
 	}
+
+	const manifestName = isRecord(manifest) && typeof manifest.name === "string" ? manifest.name.trim() : "";
+	const pkgName = isRecord(pkg) && typeof pkg.name === "string" ? pkg.name.trim() : "";
+	const packageName = manifestName || pkgName || undefined;
+	const manifestDesc =
+		isRecord(manifest) && typeof manifest.description === "string" ? manifest.description.trim() : "";
+	const description = manifestDesc || undefined;
 
 	const files: string[] = [];
 	for (const entry of entries) {
@@ -91,7 +112,17 @@ function readDeclaredManifestEntries(
 			files.push(candidate);
 		}
 	}
-	return { declared: true, files };
+	const packageEntryCount = files.length;
+	return {
+		declared: true,
+		files,
+		entries: files.map(file => ({
+			path: file,
+			...(packageName ? { packageName } : {}),
+			...(description ? { description } : {}),
+			packageEntryCount,
+		})),
+	};
 }
 
 /**
@@ -107,18 +138,19 @@ export function resolveExtensionDirectory(
 	if (manifest.declared) return manifest;
 
 	const directIndex = findExtensionDirectoryIndex(dir, options.indexNames, options);
-	if (directIndex) return { declared: false, files: [directIndex] };
+	if (directIndex) return { declared: false, files: [directIndex], entries: [{ path: directIndex }] };
 
 	let children: string[];
 	try {
 		children = fs.readdirSync(dir);
 	} catch (error) {
 		if (!isUnavailable(error)) options.onReadError?.(dir, error);
-		return { declared: false, files: [] };
+		return { declared: false, files: [], entries: [] };
 	}
 	if (options.sortChildren) children.sort();
 
 	const files: string[] = [];
+	const resolvedEntries: ExtensionDirectoryEntry[] = [];
 	for (const child of children) {
 		const childPath = path.join(dir, child);
 		let stats: fs.Stats;
@@ -133,13 +165,18 @@ export function resolveExtensionDirectory(
 			const childManifest = readDeclaredManifestEntries(childPath, options);
 			if (childManifest.declared) {
 				files.push(...childManifest.files);
+				resolvedEntries.push(...(childManifest.entries ?? childManifest.files.map(file => ({ path: file }))));
 				continue;
 			}
 			const index = findExtensionDirectoryIndex(childPath, options.indexNames, options);
-			if (index) files.push(index);
+			if (index) {
+				files.push(index);
+				resolvedEntries.push({ path: index });
+			}
 		} else if (options.isScanFile(child)) {
 			files.push(childPath);
+			resolvedEntries.push({ path: childPath });
 		}
 	}
-	return { declared: false, files };
+	return { declared: false, files, entries: resolvedEntries };
 }

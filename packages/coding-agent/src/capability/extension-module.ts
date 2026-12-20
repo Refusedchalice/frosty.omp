@@ -10,8 +10,10 @@ import type { SourceMeta } from "./types";
  * A loaded extension module.
  */
 export interface ExtensionModule {
-	/** Extension module name (derived from path) */
+	/** Extension module name (derived from path or package manifest) */
 	name: string;
+	/** Optional description from a package manifest (`omp.description`) */
+	description?: string;
 	/** Absolute path to extension entrypoint */
 	path: string;
 	/** Source level */
