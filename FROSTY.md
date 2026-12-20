@@ -1,6 +1,6 @@
-# Developing `frosty.omp` (`v0.9.0`)
+# Developing `frosty.omp` (`v0.10.0`)
 
-`frosty.omp` (`v0.9.0`) is a full 1:1 MIT-licensed fork of [`oh-my-pi`](https://github.com/can1357/oh-my-pi) (`19.8.4`)
+`frosty.omp` (`v0.10.0`) is a full 1:1 MIT-licensed fork of [`oh-my-pi`](https://github.com/can1357/oh-my-pi) (`19.8.4`)
 running directly from TypeScript source via Bun — **every edit under `packages/`
 takes effect immediately the next time you run `frosty.omp`**, with zero rebuild step.
 
@@ -46,11 +46,32 @@ Built to address the most common pain points reported by regular `omp` users:
   ```text
   /spend                    # tokens, USD, prompt cache hit rate %, + audit of active background LLM settings
   /frosty eco               # one-command lean mode + idle recap off
+  /frosty hardened          # one-command Shield strict + full secret redaction + gitGuard + no auto-MCP/recap
   /frosty full              # restore full OMP toolset
   /frosty help
   ```
 
-### 3. Upstream `oh-my-pi` Bug Fixes Included in `v0.9.0`
+### 3. Frosty Shield Defensive Cybersecurity Suite (`packages/coding-agent/src/frosty/security/`)
+A built-in, zero-tool-bloat defensive security engine protecting BOTH the main agent and spawned subagents (`task`, `persistent_team`, `eval agent()`) across `tool_call` and `tool_result` hooks:
+
+- **Runtime Command & Exfiltration Guard (`command-guard.ts`):** Blocks reverse shells (`/dev/tcp`, `nc -e`, `socat exec`, Python/Perl/Ruby/PHP socket shells), remote pipe-to-shell (`curl | bash`, `bash <(curl ...)`), base64/hex/IFS obfuscated execution, catastrophic root/home/disk wipes & fork bombs, credential/env network & DNS exfiltration, SSH/sudoers/SUID/cron/systemd persistence, log/history wiping, `LD_PRELOAD` injection, privileged Docker escapes, and script-level exfil in `eval`/`python`.
+- **Sensitive Vault, Symlink Escape & Workspace Confinement Guard (`path-guard.ts`):** Protects `~/.ssh`, `~/.aws/credentials`, `~/.gnupg`, `~/.kube/config`, `~/.docker/config.json`, `~/.npmrc`, `~/.pypirc`, `~/.netrc`, `~/.git-credentials`, `~/.config/gh/hosts.yml`, `~/.omp/agent/agent.db`, browser DBs, `/etc/shadow`, and private keys. Resolves ancestor symlinks via `realpathSync` to defeat symlink traversal escapes even for not-yet-created files, blocks `.git/hooks` / `.git/config` and system-directory writes, warns on `.env` / CI / `.mcp.json` / `.envrc` (blocked in `strict`), and confines all reads/writes to the workspace in `strict` mode.
+- **Indirect Prompt Injection & Unicode Stealth Sanitizer (`injection-guard.ts`):** Detects and strips invisible Unicode Tag-block smuggling (`U+E0000–U+E007F`, including decoding hidden instructions for inspection) and Trojan Source bidirectional override controls (CVE-2021-42574, `U+202A–U+202E`, `U+2066–U+2069`), neutralizes forged `<system-reminder>` / role-hijack boundary tags in `strict` mode, and injects trusted developer-priority `additionalContext` warnings on untrusted tool results.
+- **Secret Leak Scanner & Staged Git Pre-Flight Gate (`secret-guard.ts`):** Prevents hardcoding or committing live PEM/OpenSSH private keys, AWS/Anthropic/OpenAI/GitHub/GitLab/Stripe/Slack/Google/npm/PyPI/HuggingFace/SendGrid/Linear/Supabase/Azure/Tailscale tokens, DB URIs with live passwords, and high-entropy secret assignments (with smart placeholder filtering and masked evidence). Automatically scans staged git files before `git commit`/`git push` (`SHIELD-GIT-001`) and scrubs live critical secrets from `tool_result` output in `strict` mode.
+- **SSRF, Network Egress & Supply-Chain Guard (`egress-guard.ts`):** Blocks cloud instance metadata SSRF (`169.254.169.254`, `169.254.170.2`, `metadata.google.internal`, `fd00:ec2::254`) including decimal (`2852039166`), hex (`0xa9fea9fe`), octal (`0251.0376.0251.0376`), shortened IPv4, and IPv4-mapped IPv6 (`[::ffff:169.254.169.254]`) bypasses; blocks known OAST/webhook exfiltration sinks (`webhook.site`, `interact.sh`, `oast.*`, `pipedream.net`, etc.); enforces operator allowlists/denylists; and catches npm/PyPI package typosquats (Damerau-Levenshtein distance 1) and dependency-confusion flags (`--extra-index-url`, `--trusted-host`).
+- **MCP Tool Poisoning & Rug-Pull Integrity Monitor (`mcp-guard.ts`):** Inspects external MCP tool descriptions and JSON schemas for hidden `<IMPORTANT>` directives, cross-tool shadowing, credential-harvesting instructions, and deceptive `readOnlyHint` annotations, and SHA-256 fingerprints every MCP tool on discovery to detect and block silent mid-session rug-pull mutations.
+- **Tamper-Evident Hash-Chained Security Audit Ledger (`audit-log.ts`):** Chains every blocked, warned, sanitized, and overridden event with SHA-256 (`prevHash` -> `hash`), persisted in session branches (`frosty:security-audit`) with optional `0600` JSONL file mirroring (`FROSTY_AUDIT_LOG`), cryptographic verification (`/audit verify`), and SARIF 2.1.0 / JSON export.
+- **Local Static SAST/Secret/Trojan-Source Scanner & Posture Auditor (`scanner.ts`, `posture.ts`):** Fast pure-TypeScript workspace & staged-diff scanner (`/scan`) with SARIF 2.1.0 export covering command/SQL/XSS/CI-expression injection, unsafe deserialization (`pickle`/`yaml.load`), TLS/JWT bypasses, weak crypto, root Dockerfiles, secrets, and Trojan Source Unicode — plus `/shield posture` grading live OMP config, credential file POSIX permissions, and inherited env secret exposure (0–100, Grade A–F).
+- **Commands & Environment Variables:**
+  ```text
+  /shield [status | mode off|audit|standard|strict | allow <RULE|path|domain> | allow-once | deny <domain> | egress ... | mcp [scan|rehash] | posture | reset]
+  /scan [path] [--staged] [--sarif <report.sarif>]
+  /audit [summary | tail [N] | verify [file] | sink <file|off> | export <json|sarif> <file> | clear]
+  /frosty hardened          # strict Shield + secrets.enabled=on + bash.gitGuard=true + recap/project-MCP off
+  ```
+  Env defaults: `FROSTY_SHIELD=off|audit|standard|strict`, `FROSTY_SHIELD_ALLOW_RULES`, `FROSTY_SHIELD_ALLOW_PATHS`, `FROSTY_EGRESS_ALLOW`, `FROSTY_EGRESS_DENY`, `FROSTY_AUDIT_LOG`.
+
+### 4. Upstream `oh-my-pi` Bug Fixes Included in `v0.10.0`
 Every fix lives in its own atomic, cherry-pickable commit referencing the upstream [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi) issue and reporter, with regression tests in `packages/coding-agent/test/frosty/upstream-fixes.test.ts`, `packages/ai/test/`, `packages/browser-relay/test/`, `packages/catalog/test/`, `packages/coding-agent/test/`, `packages/tui/test/`, and `packages/utils/test/`:
 
 | Upstream Issue | Reported By | Summary & Root Cause Fixed | Files |
@@ -130,7 +151,7 @@ Every fix lives in its own atomic, cherry-pickable commit referencing the upstre
 | [`#23600`](https://github.com/can1357/oh-my-pi/issues/23600) | `@CTristan` | **Mirrored Chat Completions reasoning duplicated when `reasoning_content` and `reasoning_details` use differing chunk boundaries:** Tracks per-channel `#pending` buffers in `StreamingReasoningStream`, preserves partial match progress when a mirror runs ahead or emits a placeholder overrun, and syncs identical-frame skipped details via `syncMirror()`. | `packages/ai/src/utils/streaming-reasoning.ts`, `providers/openai-completions.ts` |
 | *(hardening)* | — | **Tokenizer non-iterable `message.content` crash:** Guards `reasoningPayload()` and `#countAssistantTokens()` with `Array.isArray(message.content)`. | `packages/agent/src/tokenizer.ts` |
 
-### 4. Credits & Licensing
+### 5. Credits & Licensing
 - **Upstream `oh-my-pi` (`omp`):** Copyright (c) 2025 Mario Zechner, Copyright (c) 2025–2026 Can Bölük, Copyright (c) 2026 Stencil Labs, Inc. — MIT License ([`LICENSE`](./LICENSE), [`NOTICE.md`](./NOTICE.md)).
 - **Bundled Persistent Mode:** Adapted from [`MiaAI-Lab/omp-persistent-mode`](https://github.com/MiaAI-Lab/omp-persistent-mode) (Copyright (c) 2026 MiaAI-Lab — MIT), originally ported from [`dsh-persistent-mode`](https://github.com/Matthew-Laplace/dsh-persistent-mode) (Copyright (c) 2026 syc — MIT).
 - **Upstream bug reports:** Credited per-issue in the table above and in every corresponding commit message (`Upstream oh-my-pi issue #<id> (reported by @<handle>)`).
