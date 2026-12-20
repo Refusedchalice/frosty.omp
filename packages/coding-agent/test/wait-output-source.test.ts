@@ -1,8 +1,16 @@
 import { describe, expect, it } from "bun:test";
-import type { PipeStreamInfo, PipeStreams } from "@oh-my-pi/pi-natives";
-import type { AsyncJob } from "../src/async/job-manager";
-import { jobOutputSources, LineJournal, runJobOutputs, type JobOutputSet } from "../src/async/job-output";
-import { collectElapsedTails, TailCursorStore, TAIL_LIMITS } from "../src/async/wait-output";
+import { type PipeStreamInfo, type PipeStreams, Shell } from "@oh-my-pi/pi-natives";
+import { TempDir } from "@oh-my-pi/pi-utils";
+import { type AsyncJob, AsyncJobManager } from "../src/async/job-manager";
+import {
+	jobOutputSources,
+	LineJournal,
+	runJobOutputs,
+	terminalNoticeOutputSource,
+	type JobOutputSet,
+} from "../src/async/job-output";
+import { collectElapsedTails, TailCursorStore, TAIL_LIMITS, unseenTerminalOutput } from "../src/async/wait-output";
+import { shellJobController } from "../src/exec/shell-job-controller";
 import { replaceTabs } from "../src/utils/text-width";
 
 function row(outputs: JobOutputSet, id = "run", generation = 1): AsyncJob {
@@ -167,5 +175,105 @@ describe("absolute job output", () => {
 		const next = await collectElapsedTails(store, "reader", jobs, Date.now());
 		expect(next.jobs.at(-1)?.block).toContain("offset=1>");
 		next.session.release();
+	});
+
+	it("keeps redirected files out of automatic completion notices while keeping explicit stream reads (#22911)", async () => {
+		// Unit contract: terminalNoticeOutputSource ignores redirected file streams when stdout/stderr are empty.
+		const redirectedOnly = await jobOutputSources(
+			row(
+				runJobOutputs(new LineJournal(), {
+					list: () => [
+						{
+							id: 1,
+							kind: "file",
+							producer: "printf",
+							consumer: "/tmp/secret.txt",
+							lines: 1,
+							partial: false,
+							firstKeptLine: 1,
+							total: 12,
+							binary: false,
+							open: false,
+							modified: 100,
+						},
+					],
+					scan: async () => [
+						{
+							id: 1,
+							kind: "file",
+							producer: "printf",
+							consumer: "/tmp/secret.txt",
+							lines: 1,
+							partial: false,
+							firstKeptLine: 1,
+							total: 12,
+							binary: false,
+							open: false,
+							modified: 100,
+						},
+					],
+					read: () => null,
+					readLines: async () => ({
+						id: 1,
+						from: 1,
+						lines: ["SECRET-COOKIE"],
+						clipped: [],
+						total: 1,
+						firstKeptLine: 1,
+						partial: false,
+						binary: false,
+						open: false,
+					}),
+				}),
+			),
+		);
+		expect(terminalNoticeOutputSource(redirectedOnly)).toBeUndefined();
+
+		// End-to-end native shell background job: redirected file must not leak into completion notice.
+		const dir = TempDir.createSync("omp-redirect-notice-");
+		const shell = new Shell();
+		const manager = new AsyncJobManager({});
+		const controller = shellJobController(manager);
+		try {
+			const probePath = dir.join("probe.txt");
+			const run = await shell.run({
+				cwd: dir.path(),
+				observeJobs: true,
+				jobLimit: 2,
+				command: `(sleep 0.05; printf "QZ-%s\\n" $(( 5*5*1000+11 )) > ${probePath}) &`,
+			});
+			expect(run.jobs).toHaveLength(1);
+			const [published] = controller.publish(
+				shell,
+				run.jobs,
+				{
+					manager,
+					ownerId: "Main",
+					sessionId: "sess-1",
+					toolCallId: "tc-1",
+					cwd: dir.path(),
+					startedAt: Date.now(),
+					timeout: { kind: "omitted" },
+					strictScope: false,
+					lifecycle: "interactive",
+				},
+				{ jobLimit: 2, release() {} },
+			);
+			const job = manager.getJob(published!.id)!;
+			await job.promise;
+
+			expect(job.resultTail).toBeUndefined();
+			expect(unseenTerminalOutput(job, "Main", manager)).toBeUndefined();
+
+			// Explicit stream read still exposes the redirected file.
+			const sources = await jobOutputSources(job);
+			const fileSource = sources.find(source => source.kind === "file");
+			expect(fileSource).toBeDefined();
+			expect((await fileSource!.readLines(1, 5))?.lines).toEqual(["QZ-25011"]);
+		} finally {
+			await manager.dispose();
+			shell.onJobEvent(null);
+			await dir.remove();
+		}
 	});
 });

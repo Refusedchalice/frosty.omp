@@ -98,6 +98,18 @@ export function primaryOutputSource(
 	return best;
 }
 
+/**
+ * Pick the stream shown in automatic completion/cancellation notices: excludes
+ * redirected `"file"` streams so `cmd > file` output stays readable only via
+ * explicit `proc://<id>/streams/<n>` reads (#22911).
+ */
+export function terminalNoticeOutputSource(sources: readonly JobOutputSource[]): JobOutputSource | undefined {
+	const nonFile = sources.filter(source => source.kind !== "file");
+	const active = primaryOutputSource(nonFile, () => 0);
+	if (active) return active;
+	return nonFile.find(source => source.id === 0 && !source.binary && (source.bytes > 0 || source.partial));
+}
+
 /** A bounded UTF-8 ring. LF counts survive byte eviction, even if a single line exceeds the whole ring. */
 export class LineJournal {
 	#ring = Buffer.alloc(0);
