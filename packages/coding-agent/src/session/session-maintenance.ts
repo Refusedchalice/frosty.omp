@@ -6778,6 +6778,8 @@ export class SessionMaintenance {
 			detachPostCommit?: boolean;
 			/** Index to resume from after an earlier preferred method failed. */
 			methodIndex?: number;
+			/** Methods already attempted in this auto-compaction pass; never retried on fallback (#19603). */
+			attemptedMethods?: ReadonlySet<CompactionMethod>;
 			/** A preceding shake already rewrote history before this fallback attempt. */
 			fallbackFromShake?: boolean;
 			/**
@@ -6840,12 +6842,14 @@ export class SessionMaintenance {
 		if (methods.length === 0) return COMPACTION_CHECK_NONE;
 		// Whether a method after `index` can still run for this reason on the live model; `skip` excludes one kind.
 		const availability = this.#availability();
+		const attemptedMethods = options.attemptedMethods ?? new Set<CompactionMethod>();
 		const laterMethodUsable = (index: number, skip?: CompactionMethod) =>
 			methods
 				.slice(index + 1)
 				.some(
 					next =>
 						next !== skip &&
+						!attemptedMethods.has(next) &&
 						isCompactionMethodUsable(
 							next,
 							reason,
@@ -6868,6 +6872,7 @@ export class SessionMaintenance {
 		let method: CompactionMethod | undefined = bridgeSpec?.method;
 		for (let index = startIndex; !bridgeSpec && index < methods.length; index++) {
 			const candidate = methods[index];
+			if (attemptedMethods.has(candidate)) continue;
 			if (
 				!isCompactionMethodUsable(
 					candidate,
@@ -6910,7 +6915,7 @@ export class SessionMaintenance {
 		}
 
 		if (!method) {
-			return startIndex > 0 && reason === "threshold"
+			return (startIndex > 0 || attemptedMethods.size > 0) && reason === "threshold"
 				? COMPACTION_CHECK_BLOCK_AUTOMATIC_CONTINUATION
 				: COMPACTION_CHECK_NONE;
 		}
@@ -6928,17 +6933,23 @@ export class SessionMaintenance {
 		const effectiveSettings = resolveMethodSettings(compactionSettings, method);
 		const fallbackFromShake = options.fallbackFromShake === true;
 		const inlineShake = !armedSpec && (method === "shake" || method === "spotlight") ? method : undefined;
-		const tryNextMethod = () =>
+		const nextAttemptedMethods = new Set(attemptedMethods);
+		nextAttemptedMethods.add(method);
+		if (armedSpec?.method) nextAttemptedMethods.add(armedSpec.method);
+		const hasUnattemptedAfter = (index: number) =>
+			methods.slice(index + 1).some(candidate => !nextAttemptedMethods.has(candidate));
+		const tryNextMethod = (restartFromTop = false) =>
 			this.runAutoCompaction(reason, willRetry, {
 				...options,
-				methodIndex: methodIndex + 1,
+				methodIndex: restartFromTop ? 0 : methodIndex + 1,
+				attemptedMethods: nextAttemptedMethods,
 				fallbackFromShake: fallbackFromShake || inlineShake !== undefined,
 				fallbackFromMethod: options.fallbackFromMethod ?? armedSpec?.method ?? method,
 			});
 
 		// Shake and Spotlight trim inline (no remote summary LLM). If they cannot
-		// recover enough context, resume from the next configured method instead of
-		// hardcoding a context-full summary.
+		// recover enough context, restart from the top of the configured preference
+		// order while skipping methods already attempted in this pass (#19603).
 		if (inlineShake) {
 			const outcome = await this.#runAutoShake(
 				inlineShake,
@@ -6955,7 +6966,7 @@ export class SessionMaintenance {
 				options.fallbackFromMethod,
 			);
 			if (outcome !== "fallback") return outcome;
-			return await tryNextMethod();
+			return await tryNextMethod(true);
 		}
 
 		// Smolscan uses the @smol model to extract and mark key turns verbatim.
@@ -7552,7 +7563,7 @@ export class SessionMaintenance {
 				for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex++) {
 					const candidate = candidates[candidateIndex];
 					const hasMoreCandidates = candidateIndex < candidates.length - 1;
-					const hasMoreMethods = methodIndex + 1 < methods.length;
+					const hasMoreMethods = hasUnattemptedAfter(methodIndex);
 					const apiKey = await this.#host.modelRegistry.getApiKey(candidate, this.#host.sessionId());
 					if (!apiKey) continue;
 					throwIfNativeCompactionFailureBlocks(nativeCompactionFailure, candidate, preparation.settings);
@@ -7878,7 +7889,7 @@ export class SessionMaintenance {
 					: reason === "incomplete"
 						? `Incomplete response recovery failed: ${errorMessage}`
 						: `Auto-compaction failed: ${errorMessage}`;
-			if (!compactionCommitted && methodIndex + 1 < methods.length) {
+			if (!compactionCommitted && hasUnattemptedAfter(methodIndex)) {
 				logger.warn("Automatic compaction method failed; trying next preference", {
 					method,
 					error: errorMessage,
