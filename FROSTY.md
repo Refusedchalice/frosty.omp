@@ -1,6 +1,6 @@
-# Developing `frosty.omp` (`v0.11.0`)
+# Developing `frosty.omp` (`v0.12.0`)
 
-`frosty.omp` (`v0.11.0`) is a full 1:1 MIT-licensed fork of [`oh-my-pi`](https://github.com/can1357/oh-my-pi) (`19.8.4`)
+`frosty.omp` (`v0.12.0`) is a full 1:1 MIT-licensed fork of [`oh-my-pi`](https://github.com/can1357/oh-my-pi) (`19.8.4`)
 running directly from TypeScript source via Bun — **every edit under `packages/`
 takes effect immediately the next time you run `frosty.omp`**, with zero rebuild step.
 
@@ -71,7 +71,14 @@ A built-in, zero-tool-bloat defensive security engine protecting BOTH the main a
   ```
   Env defaults: `FROSTY_SHIELD=off|audit|standard|strict`, `FROSTY_SHIELD_ALLOW_RULES`, `FROSTY_SHIELD_ALLOW_PATHS`, `FROSTY_EGRESS_ALLOW`, `FROSTY_EGRESS_DENY`, `FROSTY_AUDIT_LOG`.
 
-### 4. Upstream `oh-my-pi` Bug Fixes Included in `v0.11.0`
+### 4. Direct Anthropic Provider Retired (`v0.12.0`)
+The built-in direct `anthropic` provider (`anthropic` and `anthropic-long-lived` logins) has been retired and removed for now in `frosty.omp`:
+- Added `"anthropic"` to `retired-providers` in `packages/catalog/src/compat/rules/runtime/behavior.kdl`, removed `auth/anthropic*.kdl` and `providers/anthropic.kdl`, recompiled `rules.json`, and stripped `"anthropic"` from bundled `models.json`.
+- Removed direct Anthropic from `/login`, `/models`, `ModelRegistry`, `PROVIDER_DESCRIPTORS`, `MODELS_DEV_PROVIDER_DESCRIPTORS`, `ANTHROPIC_API_KEY` / `ANTHROPIC_OAUTH_TOKEN` env auto-auth, usage polling/ranking, `/usage reset`, direct `ANTHROPIC_SEARCH_API_KEY` web search, and CLI help output.
+- Hardened `providerPauseReason` and `isProviderLockedCrossMatch` so retired providers cannot read legacy credentials, issue requests, be unpaused, or silently re-bind legacy `anthropic/*` selectors onto an aggregator like OpenRouter.
+- Preserved the `anthropic-messages` wire protocol (`packages/ai/src/providers/anthropic.ts`), Claude model taxonomy/class rules, non-Anthropic Messages providers (`zai`, `minimax`, `minimax-code`, `kimi-code`, `opencode-go`, `opencode-zen`), and third-party gateways (`openrouter`, `amazon-bedrock`, `google-vertex`, `github-copilot`, `gitlab-duo`, etc.) cleanly so direct Anthropic remains straightforward to restore later if desired.
+
+### 5. Upstream `oh-my-pi` Bug Fixes Included in `v0.12.0`
 Every fix lives in its own atomic, cherry-pickable commit referencing the upstream [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi) issue and reporter, with regression tests in `packages/coding-agent/test/frosty/upstream-fixes.test.ts`, `packages/ai/test/`, `packages/browser-relay/test/`, `packages/catalog/test/`, `packages/coding-agent/test/`, `packages/collab-web/test/`, `packages/tui/test/`, and `packages/utils/test/`:
 
 | Upstream Issue | Reported By | Summary & Root Cause Fixed | Files |
