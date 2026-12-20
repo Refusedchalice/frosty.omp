@@ -54,6 +54,45 @@ export function restoreShellVisualization(snapshot: ShellTrace): Promise<ShellVi
 const PERSISTED_HISTORY_BYTES = 256 * 1024;
 /** A trace whose script and units alone serialize past this is not persisted; a restored card then shows the plain command. */
 const PERSISTED_TRACE_BYTES = 1024 * 1024;
+/** Serialized bytes of replay history kept in a live RPC wire progress frame (#23082). */
+const LIVE_WIRE_HISTORY_BYTES = 32 * 1024;
+/** A live wire trace whose script and units alone serialize past this is omitted from RPC progress frames (#23082). */
+const LIVE_WIRE_TRACE_BYTES = 256 * 1024;
+
+/**
+ * Bound a live {@link ShellTrace} before JSON-serializing it onto an RPC wire
+ * progress frame (`tool_execution_update`). Unlike {@link persistedShellTrace},
+ * live node values stay intact so RPC web UIs can render active command details,
+ * while replay history is capped to the newest records so busy shell loops
+ * cannot emit multi-MiB frames every 80 ms and trip the RPC spool limit (#23082).
+ */
+export function boundLiveWireShellTrace(trace: ShellTrace): ShellTrace | undefined {
+	let bytes = Buffer.byteLength(trace.script);
+	for (const unit of trace.units) {
+		bytes += Buffer.byteLength(JSON.stringify(unit));
+		if (bytes > LIVE_WIRE_TRACE_BYTES) return undefined;
+	}
+	if (!trace.history || trace.history.length === 0) return trace;
+	const history: ShellTraceHistoryEvent[] = [];
+	let budget = LIVE_WIRE_HISTORY_BYTES;
+	let evicted = false;
+	for (let index = trace.history.length - 1; index >= 0; index--) {
+		const entry = trace.history[index]!;
+		budget -= Buffer.byteLength(JSON.stringify(entry));
+		if (budget < 0) {
+			evicted = true;
+			break;
+		}
+		history.push(entry);
+	}
+	if (!evicted) return trace;
+	history.reverse();
+	return {
+		...trace,
+		history,
+		historyTruncated: true,
+	};
+}
 
 /**
  * The snapshot a final bash result carries (session file, result event): the run's structure, states and timing,

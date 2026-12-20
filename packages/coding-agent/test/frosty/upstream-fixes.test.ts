@@ -6,6 +6,7 @@
  * - #22932: Idle sleep hold paused while waiting on blocking `ask`/approval dialogs
  * - #22960: `/prewalk restart` autocompleting model roles instead of file paths
  * - #22975: `/session info` omitting `Title: undefined` for unnamed sessions in RPC/ACP/subagent views
+ * - #23082: RPC live `bash` `tool_execution_update` traces bounded and omitted for backgrounded jobs
  * - #23117: Kitty keyboard flags left active on exit in iTerm2 (`CSI = 0;1 u` reset when initial=0)
  * - #23128: `agents`/`claude` project walk canonicalizes symlinked `$HOME`
  * - #23340: Bounded `pendingShell` and `btwAside` terminal dock previews preserve live transcript rows
@@ -34,9 +35,11 @@ import { getProjectWalkDirs } from "../../src/discovery/helpers";
 import { McpProtocolHandler } from "../../src/internal-urls/mcp-protocol";
 import { MCPManager } from "../../src/mcp";
 import { MCPCommandController } from "../../src/modes/controllers/mcp-command-controller";
+import { RpcSessionEventForwarder } from "../../src/modes/rpc/rpc-session-events";
 import { buildPrewalkArgumentCompletions } from "../../src/slash-commands/builtin-completions";
 import { BUILTIN_SESSION_SLASH_COMMANDS } from "../../src/slash-commands/builtin-session";
 import { GrepTool } from "../../src/tools/grep";
+import { boundLiveWireShellTrace } from "../../src/tools/shell-viz";
 import { Dock } from "../../src/ui/shell/dock";
 import "../../src/ui/styles/dock/preview";
 import {
@@ -492,5 +495,58 @@ describe("upstream bug regressions fixed in frosty.omp", () => {
 
 		await spec!.handle!({ name: "session", args: "info", raw: "/session info" } as any, makeRuntime("Release notes"));
 		expect(outputs[1]).toContain("Title: Release notes");
+	});
+
+	it("#23082: RPC live tool_execution_update bounds oversized shell trace history and strips backgrounded traces", () => {
+		const bigHistory = Array.from({ length: 1_000 }, (_, i) => ({
+			t_ns: i,
+			unit: 0,
+			node: 0,
+			kind: "state",
+			state: "done",
+			argv: ["git", "merge-base", "--is-ancestor", "HEAD", `${"a".repeat(80)}-${i}`],
+		}));
+		const hugeTrace = {
+			v: 1,
+			seq: 1,
+			t_ns: 100,
+			script: "for i in $(seq 1 1000); do echo $i; done",
+			units: [{ id: 0, source: "echo", nodes: [{ id: 0, kind: "cmd", argv: ["echo", "live-val"] }] }],
+			history: bigHistory,
+		} as any;
+
+		// Direct helper preserves live node argv while bounding replay history under 32 KiB.
+		const bounded = boundLiveWireShellTrace(hugeTrace)!;
+		expect(bounded).toBeDefined();
+		expect(bounded.historyTruncated).toBe(true);
+		expect(bounded.units[0]!.nodes[0]!.argv).toEqual(["echo", "live-val"]);
+		expect(Buffer.byteLength(JSON.stringify(bounded.history))).toBeLessThanOrEqual(32 * 1024 + 512);
+
+		// Forwarder bounds foreground live traces and strips traces from running backgrounded jobs.
+		const emitted: any[] = [];
+		const forwarder = new RpcSessionEventForwarder(frame => emitted.push(frame));
+		forwarder.forward({
+			type: "tool_execution_update",
+			toolCallId: "tc-fg",
+			toolName: "bash",
+			args: { command: "loop" },
+			partialResult: { content: [{ type: "text", text: "running" }], details: { trace: hugeTrace } },
+		} as any);
+		forwarder.forward({
+			type: "tool_execution_update",
+			toolCallId: "tc-bg",
+			toolName: "bash",
+			args: { command: "loop" },
+			partialResult: {
+				content: [{ type: "text", text: "running" }],
+				details: { trace: hugeTrace, async: { state: "running", jobId: "loop-1", type: "bash" } },
+			},
+		} as any);
+
+		expect(emitted).toHaveLength(2);
+		expect(emitted[0].partialResult.details.trace.historyTruncated).toBe(true);
+		expect(emitted[0].partialResult.details.trace.history.length).toBeLessThan(bigHistory.length);
+		expect(emitted[1].partialResult.details.trace).toBeUndefined();
+		expect(emitted[1].partialResult.details.async).toEqual({ state: "running", jobId: "loop-1", type: "bash" });
 	});
 });

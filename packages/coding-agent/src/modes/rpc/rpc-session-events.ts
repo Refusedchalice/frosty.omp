@@ -3,8 +3,11 @@
  * `messageId` and applies the host's `set_event_filter` selection.
  */
 import type { AssistantMessage, AssistantMessageEvent } from "@oh-my-pi/pi-ai";
+import { isRecord } from "@oh-my-pi/pi-utils";
+import type { ShellTrace } from "@oh-my-pi/pi-wire";
 import type { AgentSessionEvent } from "../../session/agent-session";
 import { toWireEvent, type WireSessionEvent } from "../../session/loop-end-wire";
+import { boundLiveWireShellTrace } from "../../tools/shell-viz";
 import type {
 	RpcAgentSessionEventFrame,
 	RpcDeltaAssistantMessageEvent,
@@ -110,6 +113,10 @@ export class RpcSessionEventForwarder {
 			});
 			return;
 		}
+		if (frame.type === "tool_execution_update") {
+			this.#output(boundLiveToolUpdateFrame(frame));
+			return;
+		}
 		this.#output(frame);
 	}
 
@@ -142,4 +149,37 @@ export class RpcSessionEventForwarder {
 	#mintMessageId(): string {
 		return `msg-${++this.#messageCount}`;
 	}
+}
+
+function isShellTraceLike(value: unknown): value is ShellTrace {
+	return isRecord(value) && value.v === 1 && typeof value.script === "string" && Array.isArray(value.units);
+}
+
+/**
+ * Cap live `details.trace` payloads on RPC `tool_execution_update` frames so
+ * busy bash loops cannot flood stdout past the RPC spool limit (#23082).
+ * Running backgrounded jobs omit live traces altogether (their final result
+ * still sends the persisted bounded trace).
+ */
+function boundLiveToolUpdateFrame<T extends Extract<RpcAgentSessionEventFrame, { type: "tool_execution_update" }>>(
+	frame: T,
+): T {
+	const partial = frame.partialResult;
+	if (!isRecord(partial) || !isRecord(partial.details)) {
+		return frame;
+	}
+	const details = partial.details;
+	const trace = details.trace;
+	if (!isShellTraceLike(trace)) return frame;
+	const isBackgroundRunning = isRecord(details.async) && details.async.state === "running";
+	const boundedTrace = isBackgroundRunning ? undefined : boundLiveWireShellTrace(trace);
+	if (boundedTrace === trace) return frame;
+	const { trace: _dropped, ...restDetails } = details;
+	return {
+		...frame,
+		partialResult: {
+			...partial,
+			details: boundedTrace ? { ...restDetails, trace: boundedTrace } : restDetails,
+		},
+	};
 }

@@ -1760,7 +1760,8 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		let liveTrace: ShellTrace | undefined;
 		// Every frame of a live run carries its latest trace and its tool command dispatches so far.
 		const withLiveDetails = (details: BashProgressDetails): BashProgressDetails => {
-			const withTrace = liveTrace && details.trace === undefined ? { ...details, trace: liveTrace } : details;
+			const withTrace =
+				!backgrounded && liveTrace && details.trace === undefined ? { ...details, trace: liveTrace } : details;
 			return {
 				...withTrace,
 				...toolCommandRecorder.details(),
@@ -1896,6 +1897,10 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 							? trace => {
 									liveTrace = (toolSecrets?.transformResult({ content: [], details: trace }, "bash").details ??
 										trace) as ShellTrace;
+									// Once backgrounded, nothing draws the live trace every 80 ms; keep
+									// `liveTrace` fresh for the final bounded snapshot without spamming
+									// progress frames (#23082).
+									if (backgrounded) return;
 									void report(latestText, {
 										output: latestText,
 										async: { state: "running", jobId, type: "bash" },
