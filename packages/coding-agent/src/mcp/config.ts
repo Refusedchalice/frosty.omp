@@ -35,6 +35,8 @@ export interface LoadMCPConfigsOptions {
 	 * other server name is dropped. Omitted or empty: no allow-list applies.
 	 */
 	allowedServers?: readonly string[];
+	/** Extension IDs disabled in the active session settings (including `mcp:<name>` overlay entries). */
+	disabledExtensions?: readonly string[];
 }
 
 /** Result of loading MCP configs */
@@ -227,6 +229,7 @@ export async function loadAllMCPConfigs(cwd: string, options?: LoadMCPConfigsOpt
 	const result = await loadCapability<MCPServer>(mcpCapability.id, {
 		cwd,
 		extensionRoots: options?.extensionRoots,
+		disabledExtensions: options?.disabledExtensions ? [...options.disabledExtensions] : undefined,
 		filter: includeServer,
 		suppress: suppressServer,
 	});

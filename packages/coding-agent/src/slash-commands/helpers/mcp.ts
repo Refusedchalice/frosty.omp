@@ -1,4 +1,6 @@
 import { errorMessage, getMCPConfigPath, logger } from "@oh-my-pi/pi-utils";
+import { clearCache as clearFsCache } from "../../capability/fs";
+import { cfgDisabledExtensions } from "../../extensibility/settings";
 import { connectToServer, disconnectServer, listPrompts, listResources, listTools } from "../../mcp/client";
 import { isMcpServerEnabled, mcpServerOverrideLists } from "../../mcp/config";
 import {
@@ -9,15 +11,18 @@ import {
 	removeMCPServer,
 	setMcpServerEnabled,
 } from "../../mcp/config-writer";
-import { cfgMcpEnableProjectConfig } from "../../mcp/settings";
-import { MCPManager } from "../../mcp/manager";
+import { type MCPDiscoverOptions, MCPManager } from "../../mcp/manager";
 import {
 	findMcpServerForAuth,
 	MCPOAuthCancelledError,
 	McpReauthRefusalError,
 	reauthorizeMcpServer,
 } from "../../mcp/oauth-reauth";
+import { reconnectMCPServers } from "../../mcp/reload";
+import { cfgMcpAllowedServers, cfgMcpEnableProjectConfig } from "../../mcp/settings";
+import { resolveMCPTransformContext } from "../../mcp/transforms";
 import type { MCPServerConfig, MCPServerConnection } from "../../mcp/types";
+import { applyMcpToggleRuntime } from "../../modes/components/extensions/mcp-runtime";
 import { parseCommandArgs } from "../../utils/command-args";
 import { openPath } from "../../utils/open";
 import type { ParsedSlashCommand, SlashCommandResult, SlashCommandRuntime } from "../types";
@@ -247,6 +252,25 @@ async function handleListCommand(runtime: SlashCommandRuntime): Promise<SlashCom
 	}
 }
 
+function buildMcpDiscoveryOptions(runtime: SlashCommandRuntime): MCPDiscoverOptions {
+	const session = runtime.session;
+	return {
+		enableProjectConfig: cfgMcpEnableProjectConfig.get(runtime.settings),
+		filterExa: true,
+		filterBrowser:
+			typeof session.getEvalPreludes === "function"
+				? session.getEvalPreludes().some(definition => definition.name === "browser")
+				: false,
+		builtinTransforms: resolveMCPTransformContext(runtime.settings, {
+			evalActive:
+				typeof session.getActiveToolNames === "function" ? session.getActiveToolNames().includes("eval") : false,
+		}),
+		extensionRoots: session.effectiveExtensionRoots,
+		allowedServers: cfgMcpAllowedServers.get(runtime.settings),
+		disabledExtensions: [...cfgDisabledExtensions.get(runtime.settings)],
+	};
+}
+
 async function handleEnableDisableCommand(
 	verb: "enable" | "disable",
 	rest: string,
@@ -276,6 +300,18 @@ async function handleEnableDisableCommand(
 			name,
 			enabled,
 		});
+		if (runtime.mcpManager) {
+			clearFsCache();
+			await applyMcpToggleRuntime({
+				name,
+				enabled,
+				cwd: runtime.cwd,
+				manager: runtime.mcpManager,
+				session: runtime.session,
+				discovery: buildMcpDiscoveryOptions(runtime),
+			});
+			await runtime.refreshCommands();
+		}
 		await runtime.output(
 			`Server "${name}" ${enabled ? "enabled" : "disabled"}${entry ? ` (${entry.scope} config)` : ""}.`,
 		);
@@ -423,10 +459,33 @@ async function dispatchMcp(verb: string, rest: string, runtime: SlashCommandRunt
 			return handleReauthCommand(rest, runtime);
 		case "add":
 			return handleAddCommand(rest, runtime);
-		case "reload":
+		case "reload": {
+			if (runtime.mcpManager) {
+				try {
+					await runtime.settings.reloadFromDisk({ includeParents: true });
+				} catch (err) {
+					logger.warn("MCP reload: failed to refresh settings from disk", { err });
+				}
+				const result = await reconnectMCPServers(
+					runtime.mcpManager,
+					runtime.session,
+					buildMcpDiscoveryOptions(runtime),
+				);
+				await runtime.refreshCommands();
+				if (result.errors.size > 0) {
+					const errorLines = [...result.errors.entries()].map(
+						([serverName, message]) => `  - ${serverName}: ${message}`,
+					);
+					await runtime.output(["MCP runtime reloaded with errors:", ...errorLines].join("\n"));
+				} else {
+					await runtime.output("MCP runtime reloaded.");
+				}
+				return;
+			}
 			await runtime.refreshCommands();
 			await runtime.output("MCP runtime reload requested.");
 			return;
+		}
 		case "list":
 			return handleListCommand(runtime);
 		case "enable":

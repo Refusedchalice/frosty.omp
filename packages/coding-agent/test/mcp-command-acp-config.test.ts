@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { clearCache as clearFsCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
+import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import { reset as resetDiscoveryCache } from "@oh-my-pi/pi-coding-agent/discovery";
 import { loadAllMCPConfigs } from "@oh-my-pi/pi-coding-agent/mcp/config";
+import type { MCPDiscoverOptions, MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
 import { cfgMcpEnableProjectConfig } from "@oh-my-pi/pi-coding-agent/mcp/settings";
 import type { MCPConfigFile } from "@oh-my-pi/pi-coding-agent/mcp/types";
 import { getMCPConfigPath, removeWithRetries, setProjectDir } from "@oh-my-pi/pi-utils";
@@ -197,5 +199,111 @@ describe("ACP /mcp config resolution", () => {
 		const user = await userConfig();
 		expect(user.disabledServers ?? []).not.toContain("ext-off");
 		expect(user.enabledServers ?? []).toContain("ext-off");
+	});
+
+	test("reload reconnects live MCPManager, refreshes session tools/commands, and honors updated disabledExtensions overlay (#22949)", async () => {
+		await writeConfigs({ mcpServers: { alpha: stdio("alpha-cmd") } }, {});
+
+		const overlayPath = path.join(env.projectDir, "overlay.yml");
+		await Bun.write(overlayPath, "disabledExtensions:\n  - mcp:alpha\n");
+		const settings = await Settings.init({ cwd: env.projectDir, configFiles: [overlayPath] });
+
+		const liveTools = [{ name: "mcp__alpha__ping" }];
+		const discoverCalls: MCPDiscoverOptions[] = [];
+		const disconnectAll = vi.fn(async () => {});
+		const discoverAndConnect = vi.fn(async (options?: MCPDiscoverOptions) => {
+			discoverCalls.push(options ?? {});
+			const loaded = await loadAllMCPConfigs(env.projectDir, options);
+			return {
+				tools: loaded.configs.alpha ? liveTools : [],
+				errors: new Map<string, string>(),
+				connectedServers: loaded.configs.alpha ? ["alpha"] : [],
+				exaApiKeys: [],
+			};
+		});
+		const manager = {
+			disconnectAll,
+			discoverAndConnect,
+			getTools: vi.fn(() => liveTools),
+		} as unknown as MCPManager;
+
+		const liveAcp = acpRuntime({ cwd: env.projectDir, mcpManager: manager });
+		liveAcp.runtime.settings = settings;
+		const setMCPPromptCommands = vi.fn();
+		const refreshMCPTools = vi.fn(async () => {});
+		const refreshCommands = vi.fn(async () => {});
+		Object.assign(liveAcp.runtime.session, {
+			setMCPPromptCommands,
+			refreshMCPTools,
+			getEvalPreludes: () => [],
+			getActiveToolNames: () => [],
+		});
+		liveAcp.runtime.refreshCommands = refreshCommands;
+
+		// Initially overlay disables mcp:alpha -> reload discovers 0 servers.
+		expect(await liveAcp.run("reload")).toEqual(OK);
+		expect(disconnectAll).toHaveBeenCalledTimes(1);
+		expect(setMCPPromptCommands).toHaveBeenCalledWith([]);
+		expect(refreshMCPTools).toHaveBeenCalledTimes(1);
+		expect(refreshCommands).toHaveBeenCalledTimes(1);
+		expect(discoverCalls[0]?.disabledExtensions).toContain("mcp:alpha");
+		expect(liveAcp.outputs.at(-1)).toBe("MCP runtime reloaded.");
+		const firstLoaded = await loadAllMCPConfigs(env.projectDir, discoverCalls[0]);
+		expect(firstLoaded.configs.alpha).toBeUndefined();
+
+		// Edit the overlay to allow mcp:alpha -> reload picks up the updated overlay live.
+		await Bun.write(overlayPath, "disabledExtensions: []\n");
+		expect(await liveAcp.run("reload")).toEqual(OK);
+		expect(disconnectAll).toHaveBeenCalledTimes(2);
+		expect(discoverCalls[1]?.disabledExtensions).not.toContain("mcp:alpha");
+		const secondLoaded = await loadAllMCPConfigs(env.projectDir, discoverCalls[1]);
+		expect(secondLoaded.configs.alpha).toMatchObject({ type: "stdio", command: "alpha-cmd" });
+	});
+
+	test("reload without a live MCPManager keeps the fallback behavior (#22949)", async () => {
+		const refreshCommands = vi.fn();
+		acp.runtime.refreshCommands = refreshCommands;
+		expect(await acp.run("reload")).toEqual(OK);
+		expect(refreshCommands).toHaveBeenCalledTimes(1);
+		expect(acp.outputs.at(-1)).toBe("MCP runtime reload requested.");
+	});
+
+	test("enable and disable apply live connect/disconnect and refresh session tools when MCPManager is present (#22949)", async () => {
+		await writeConfigs({ mcpServers: { live: stdio("live-cmd", false) } }, {});
+
+		let status: "connected" | "disconnected" = "disconnected";
+		const connectServers = vi.fn(async () => {
+			status = "connected";
+			return { errors: new Map<string, string>() };
+		});
+		const disconnectServer = vi.fn(async () => {
+			status = "disconnected";
+		});
+		const manager = {
+			getConnectionStatus: () => status,
+			getTools: () => (status === "connected" ? [{ name: "mcp__live__echo" }] : []),
+			connectServers,
+			disconnectServer,
+		} as unknown as MCPManager;
+
+		const liveAcp = acpRuntime({ cwd: env.projectDir, mcpManager: manager });
+		const refreshMCPTools = vi.fn(async () => {});
+		const refreshCommands = vi.fn(async () => {});
+		Object.assign(liveAcp.runtime.session, {
+			refreshMCPTools,
+			getEvalPreludes: () => [],
+			getActiveToolNames: () => [],
+		});
+		liveAcp.runtime.refreshCommands = refreshCommands;
+
+		expect(await liveAcp.run("enable live")).toEqual(OK);
+		expect(connectServers).toHaveBeenCalledTimes(1);
+		expect(refreshMCPTools).toHaveBeenCalledWith([{ name: "mcp__live__echo" }]);
+		expect(refreshCommands).toHaveBeenCalledTimes(1);
+
+		expect(await liveAcp.run("disable live")).toEqual(OK);
+		expect(disconnectServer).toHaveBeenCalledWith("live");
+		expect(refreshMCPTools).toHaveBeenLastCalledWith([]);
+		expect(refreshCommands).toHaveBeenCalledTimes(2);
 	});
 });
