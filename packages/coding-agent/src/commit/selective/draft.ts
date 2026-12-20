@@ -318,17 +318,19 @@ export async function createDraft(source: DraftSource): Promise<Draft> {
 		else byPath.set(rel, [record]);
 	}
 
-	const [statusText, staged, rawFileMode] = await Promise.all([
+	const [statusText, staged, rawFileMode, rawSymlinks] = await Promise.all([
 		repo.statusPorcelain({ untracked: "all", nulTerminated: true }, source.signal),
 		repo.changedFiles({ cached: true }, source.signal),
 		repo.configGet("core.fileMode", source.signal),
+		repo.configGet("core.symlinks", source.signal),
 	]);
 	const trustFileMode = parseGitConfigBool(rawFileMode, true);
+	const trustSymlinks = parseGitConfigBool(rawSymlinks, true);
 	const stagedModes =
-		!trustFileMode && staged.length > 0
+		(!trustFileMode || !trustSymlinks) && staged.length > 0
 			? await readStagedModes(repo, staged, source.signal)
 			: new Map<string, string>();
-	const modePolicy: WorktreeModePolicy = { trustFileMode, stagedModes };
+	const modePolicy: WorktreeModePolicy = { trustFileMode, trustSymlinks, stagedModes };
 	const dirty = parseDirtyPathsWithStatus(statusText);
 	const tracked = dirty.filter(entry => !entry.untracked).map(entry => entry.path);
 	const headModes = new Map(
@@ -512,9 +514,10 @@ function reachability(root: string): (file: string) => Promise<boolean> {
 	return file => isDir(path.posix.dirname(file));
 }
 
-/** Git worktree mode trust flags (`core.fileMode`) and staged index mode overrides. */
+/** Git worktree mode trust flags (`core.fileMode`, `core.symlinks`) and staged index mode overrides. */
 interface WorktreeModePolicy {
 	trustFileMode: boolean;
+	trustSymlinks: boolean;
 	stagedModes: ReadonlyMap<string, string>;
 }
 
@@ -632,10 +635,12 @@ async function loadFile(
 				workBytes = await fs.readlink(absolute, { encoding: "buffer" });
 			} else if (!stat.isFile()) return "skip";
 			else {
-				if (modePolicy.trustFileMode) {
+				const stagedMode = modePolicy.stagedModes.get(file);
+				if (!modePolicy.trustSymlinks && head.mode === SYMLINK_MODE) {
+					mode = isRegularFileMode(stagedMode) ? stagedMode : SYMLINK_MODE;
+				} else if (modePolicy.trustFileMode) {
 					mode = stat.mode & 0o111 ? "100755" : "100644";
 				} else {
-					const stagedMode = modePolicy.stagedModes.get(file);
 					mode = isRegularFileMode(stagedMode) ? stagedMode : isRegularFileMode(head.mode) ? head.mode : "100644";
 				}
 				workBytes = await fs.readFile(absolute);

@@ -1474,4 +1474,31 @@ describe("selective commit flow", () => {
 			expect((await repo.git("ls-tree", "HEAD", "tool.sh")).trim()).toMatch(/^100755 blob /);
 		});
 	});
+
+	describe("core.symlinks=false preservation (#22923)", () => {
+		it("keeps mode 120000 when editing a symlink checked out as a plain file under core.symlinks=false", async () => {
+			const repo = await emptyRepo();
+			await repo.git("config", "core.symlinks", "false");
+			await Bun.write(repo.at("AGENTS.md"), "# Agents\n");
+			await repo.git("add", "AGENTS.md");
+			await Bun.write(repo.at(".tmp-target"), "AGENTS.md");
+			const linkOid = (await repo.git("hash-object", "-w", ".tmp-target")).trim();
+			await fs.rm(repo.at(".tmp-target"));
+			await repo.git("update-index", "--add", "--cacheinfo", `120000,${linkOid},CLAUDE.md`);
+			await repo.git("commit", "-qm", "init");
+			await repo.git("checkout", "--", "CLAUDE.md");
+
+			// Worktree holds a plain file (not a symlink) because core.symlinks=false.
+			expect((await fs.lstat(repo.at("CLAUDE.md"))).isFile()).toBe(true);
+			await repo.edit({ "CLAUDE.md": "docs/AGENTS.md" });
+
+			const draft = await repo.draft();
+			draft.take({ path: "CLAUDE.md" });
+			await repo.commit(draft, "retarget CLAUDE.md");
+
+			expect((await repo.git("ls-tree", "HEAD", "CLAUDE.md")).trim()).toMatch(/^120000 blob /);
+			expect((await gitBlob(repo.root, "HEAD:CLAUDE.md")).toString("utf8")).toBe("docs/AGENTS.md");
+			expect((await repo.git("diff", "--summary", "HEAD~1", "HEAD")).trim()).toBe("");
+		});
+	});
 });
