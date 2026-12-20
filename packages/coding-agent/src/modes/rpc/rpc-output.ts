@@ -11,11 +11,11 @@ const DEFAULT_SEGMENT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_CLOSE_STALL_MS = 30_000;
 
 export interface RpcOutputWriterOptions {
-	/** Maximum undelivered bytes held on disk. */
+	/** Undelivered byte threshold above which a stalled reader fails after {@link closeStallMs}. */
 	maxSpoolBytes?: number;
 	/** Spool file size at which appends move to a new file. */
 	segmentBytes?: number;
-	/** Once closing, how long delivery may make no progress before it fails. */
+	/** How long delivery may make no progress while closing or above {@link maxSpoolBytes} before failing. */
 	closeStallMs?: number;
 }
 
@@ -114,6 +114,7 @@ export class RpcOutputWriter {
 	readonly #segmentBytes: number;
 	readonly #closeStallMs: number;
 	#closeTimer: NodeJS.Timeout | undefined;
+	#spoolTimer: NodeJS.Timeout | undefined;
 	#completion: { promise: Promise<void>; resolve: () => void; reject: (error: Error) => void } | undefined;
 
 	constructor(
@@ -224,15 +225,13 @@ export class RpcOutputWriter {
 				return;
 			}
 			this.#closeTimer?.refresh();
+			this.#spoolTimer?.refresh();
 			this.#settle();
 		});
 	}
 
 	#append(line: string): void {
 		const bytes = Buffer.from(line);
-		// Check before allocating or writing: a frame over the limit is never partly spooled.
-		if (bytes.length > this.#maxSpoolBytes - this.#unread)
-			throw new Error(`RPC output spool limit of ${this.#maxSpoolBytes} undelivered bytes exceeded`);
 		let spool = this.#spools.at(-1);
 		if (!spool || spool.written >= this.#segmentBytes) {
 			const dir = TempDir.createSync("omp-rpc-output-");
@@ -256,6 +255,29 @@ export class RpcOutputWriter {
 			spool.written += written;
 			this.#unread += written;
 		}
+		// Synchronous bursts (e.g. chunked copies of a large tool result) arrive before `#pump`
+		// can drain them; only fail past `#maxSpoolBytes` if the reader stops making progress (#22690).
+		if (this.#unread > this.#maxSpoolBytes) {
+			this.#armSpoolTimer();
+		}
+	}
+
+	#armSpoolTimer(): void {
+		if (this.#spoolTimer) return;
+		this.#spoolTimer = setTimeout(() => {
+			this.#spoolTimer = undefined;
+			this.#fail(
+				new Error(
+					`RPC output spool limit of ${this.#maxSpoolBytes} undelivered bytes exceeded (no progress for ${this.#closeStallMs}ms)`,
+				),
+			);
+		}, this.#closeStallMs);
+	}
+
+	#clearSpoolTimer(): void {
+		if (!this.#spoolTimer) return;
+		clearTimeout(this.#spoolTimer);
+		this.#spoolTimer = undefined;
 	}
 
 	#onDrain = (): void => {
@@ -284,6 +306,7 @@ export class RpcOutputWriter {
 				if (this.#failure) break;
 				if (bytes.length !== end - spool.read) throw new Error("RPC output spool ended before delivery completed");
 				this.#unread -= end - spool.read;
+				if (this.#unread <= this.#maxSpoolBytes) this.#clearSpoolTimer();
 				spool.read = end;
 				this.#write(bytes);
 				if (spool.read === spool.written) this.#removeSpool(spool);
@@ -333,6 +356,7 @@ export class RpcOutputWriter {
 		if (!this.#pendingWrites && !this.#spools.length && !this.#pumping && !this.#failure) {
 			clearTimeout(this.#closeTimer);
 			this.#closeTimer = undefined;
+			this.#clearSpoolTimer();
 			this.#completion?.resolve();
 		}
 	}
@@ -341,6 +365,7 @@ export class RpcOutputWriter {
 		if (this.#failure) return;
 		clearTimeout(this.#closeTimer);
 		this.#closeTimer = undefined;
+		this.#clearSpoolTimer();
 		this.#failure = toError(error);
 		this.#held.clear();
 		try {

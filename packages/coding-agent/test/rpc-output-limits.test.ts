@@ -8,22 +8,61 @@ afterEach(() => {
 	mock.restore();
 });
 
-it("rejects overflow before a UTF-8 spool exceeds its byte budget and cleans up once", async () => {
+it("fails after the stall deadline when a stopped reader exceeds the spool budget and cleans up once (#22690)", async () => {
 	await using dir = await TempDir.create("rpc-output-budget-");
 	spyOn(TempDir, "createSync").mockReturnValue(dir);
 	const sink = new Writable({ highWaterMark: 1, write() {} });
 	const failures: Error[] = [];
-	const writer = new RpcOutputWriter(sink, error => failures.push(error), { maxSpoolBytes: 5 });
+	const failed = Promise.withResolvers<Error>();
+	const writer = new RpcOutputWriter(
+		sink,
+		error => {
+			failures.push(error);
+			failed.resolve(error);
+		},
+		{ maxSpoolBytes: 5, closeStallMs: 25 },
+	);
 	try {
 		writer.write(["first", "éé\n"]);
 		expect(fs.statSync(dir.join("output")).size).toBe(5);
-		writer.write(["é", "must not be appended"]);
+		expect(failures).toEqual([]);
+		writer.write(["é", "spooled-past-budget"]);
+		const error = await Promise.race([failed.promise, Bun.sleep(500).then(() => "deadline missed")]);
+		expect(error).toBeInstanceOf(Error);
 		expect(failures).toHaveLength(1);
 		expect(failures[0]?.message).toContain("spool limit");
 		expect(await Bun.file(dir.join("output")).exists()).toBe(false);
 		await expect(writer.close()).rejects.toThrow("spool limit");
 		writer.write(["after failure"]);
 		expect(failures).toHaveLength(1);
+	} finally {
+		sink.destroy();
+	}
+});
+
+it("delivers a synchronous burst larger than maxSpoolBytes when the reader keeps draining (#22690)", async () => {
+	const chunks: Buffer[] = [];
+	const sink = new Writable({
+		highWaterMark: 1,
+		write(chunk, _encoding, callback) {
+			chunks.push(Buffer.from(chunk));
+			setTimeout(callback, 2);
+		},
+	});
+	const failures: Error[] = [];
+	const block = 64 * 1024;
+	const writer = new RpcOutputWriter(sink, error => failures.push(error), {
+		maxSpoolBytes: 2 * block,
+		segmentBytes: block,
+		closeStallMs: 100,
+	});
+	// One synchronous burst 4x larger than maxSpoolBytes, matching a large chunked tool result.
+	const lines = Array.from({ length: 8 }, (_, i) => `${String(i).padStart(4, "0")}${"x".repeat(block - 5)}\n`);
+	try {
+		writer.write(lines);
+		await writer.close();
+		expect(Buffer.concat(chunks).toString()).toBe(lines.join(""));
+		expect(failures).toEqual([]);
 	} finally {
 		sink.destroy();
 	}
