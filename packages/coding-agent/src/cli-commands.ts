@@ -311,6 +311,11 @@ export const commands: CommandEntry[] = [
 		help: commandHelp.streamHelp,
 	},
 	{
+		name: "tern",
+		load: () => import("./commands/tern").then(m => m.default),
+		help: commandHelp.ternHelp,
+	},
+	{
 		name: "update",
 		load: () => import("./commands/update").then(m => m.default),
 		help: commandHelp.updateHelp,

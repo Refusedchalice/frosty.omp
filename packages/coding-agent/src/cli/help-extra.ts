@@ -101,5 +101,6 @@ ${chalk.bold("Plugin Options:")}
 
 ${chalk.bold("Useful Commands:")}
   omp agents unpack           - Export bundled subagents to ~/.omp/agent/agents (default)
-  omp agents unpack --project - Export bundled subagents to ./.omp/agents`;
+  omp agents unpack --project - Export bundled subagents to ./.omp/agents
+  frosty.omp tern [open|status|doctor|install|info] - Launch or manage Tern (MIT GPU terminal workspace)`;
 }

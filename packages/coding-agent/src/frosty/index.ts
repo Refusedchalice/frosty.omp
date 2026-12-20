@@ -17,8 +17,10 @@
  *    LLM features are currently enabled.
  */
 
+import * as childProcess from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { isTernPane } from "@oh-my-pi/pi-tui/driver/caps/identity";
 import { lookup } from "../config/registry";
 import type { Settings } from "../config/settings";
 import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "../extensibility/extensions";
@@ -55,6 +57,19 @@ import {
 	type ShieldConfig,
 	verifyAuditLogFile,
 } from "./security";
+import {
+	buildTernInstallPlan,
+	buildTernLaunchPlan,
+	findTernBinary,
+	formatTernDoctorReport,
+	formatTernInfoReport,
+	formatTernStatusReport,
+	probeTernEnvironment,
+	resolveFrostyExecutable,
+	TERN_INSTALL_PS1_URL,
+	TERN_INSTALL_SH_URL,
+	TERN_SYSTEM_NOTE,
+} from "./tern";
 import { formatTokens, formatUsd, summarizeBranchUsage } from "./usage";
 
 export const FROSTY_BUDGET_ENTRY_TYPE = "frosty:budget";
@@ -537,6 +552,7 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 							"  /shield          Runtime cybersecurity guard (mode, allow/deny rules, egress, posture)",
 							"  /scan            Static workspace/staged scanner (secrets, SAST, Trojan Source, SARIF)",
 							"  /audit           Tamper-evident SHA-256 hash-chained security audit ledger",
+							"  /tern            Tern GPU terminal workspace integration (status, doctor, open, split, install)",
 							"  /frosty eco      Enable Lean Mode + ensure idle away-recap is off",
 							"  /frosty hardened Enable Shield strict + full secret redaction + gitGuard + no auto-MCP/recap",
 							"  /frosty full     Restore full OMP toolset",
@@ -602,10 +618,186 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 				const fullCount = savedFullTools?.length ?? pi.getAllTools().length;
 				const counts = auditLedger.getCounts();
 				const baseReport = formatSpendAuditReport(ctx, pi.pi.settings, budget, leanEnabled, activeCount, fullCount);
+				const ternProbe = probeTernEnvironment({ env, homeDir });
+				const ternLine = ternProbe.nativeSurfaceActive
+					? `native TSP v${ternProbe.tspVersion} (${ternProbe.negotiatedFeatures.join(", ") || "core"})`
+					: ternProbe.binaryPath
+						? `installed${ternProbe.version ? ` v${ternProbe.version}` : ""} (run \`frosty.omp tern\` for native GPU UI)`
+						: "not installed (`frosty.omp tern install`)";
 				ctx.ui.notify(
-					`${baseReport}\n  Frosty Shield: ${shieldConfig.mode} (${counts.blocked} blocked · ${counts.warned} warned · ${counts.sanitized} sanitized)`,
+					`${baseReport}\n  Frosty Shield: ${shieldConfig.mode} (${counts.blocked} blocked · ${counts.warned} warned · ${counts.sanitized} sanitized)\n  Tern Workspace: ${ternLine}`,
 					"info",
 				);
+			},
+		});
+
+		// =========================================================================
+		// Tern Native Terminal Workspace Integration (/tern)
+		// =========================================================================
+
+		pi.registerCommand("tern", {
+			description:
+				"Inspect or drive Tern (MIT GPU terminal workspace) integration (status | doctor | info | open | split | ls | install)",
+			getArgumentCompletions(prefix: string) {
+				const subcommands = ["status", "doctor", "info", "open", "split", "ls", "install", "help"];
+				const trimmed = prefix.trimStart();
+				if (trimmed.includes(" ")) return null;
+				return subcommands.filter(c => c.startsWith(trimmed)).map(c => ({ value: c, label: c }));
+			},
+			async handler(args: string, ctx: ExtensionContext) {
+				lastCtx = ctx;
+				const tokens = args.trim().split(/\s+/).filter(Boolean);
+				const sub = (tokens[0] ?? "status").toLowerCase();
+				const rest = tokens.slice(1);
+
+				if (sub === "help" || sub === "-h" || sub === "--help") {
+					ctx.ui.notify(
+						[
+							"Tern workspace integration commands:",
+							"  /tern status                 Show live Tern TSP surface, binary, daemon, and feature state",
+							"  /tern doctor                 Diagnose Tern CLI, TSP handshake, multiplexers, and display server",
+							"  /tern info                   Explain how Tern works with frosty.omp",
+							"  /tern open [file[:line]...]  Open files in Tern blocks, or open frosty.omp in Tern if omitted",
+							"  /tern split [right|down]     Split the current Tern pane (passes remaining args to `tern split`)",
+							"  /tern ls                     List active Tern sessions, tabs, and blocks",
+							"  /tern install [--run]        Show (or run) Stencil's signed MIT Tern installer",
+						].join("\n"),
+						"info",
+					);
+					return;
+				}
+
+				if (sub === "info") {
+					ctx.ui.notify(formatTernInfoReport(), "info");
+					return;
+				}
+
+				if (sub === "status" || sub === "doctor") {
+					const probe = probeTernEnvironment({ env, homeDir });
+					ctx.ui.notify(sub === "doctor" ? formatTernDoctorReport(probe) : formatTernStatusReport(probe), "info");
+					return;
+				}
+
+				if (sub === "install") {
+					const shouldRun = rest.includes("--run");
+					const versionIdx = rest.indexOf("--version");
+					const version = versionIdx >= 0 ? rest[versionIdx + 1] : undefined;
+					let plan;
+					try {
+						plan = buildTernInstallPlan({ version });
+					} catch (err) {
+						ctx.ui.notify(err instanceof Error ? err.message : String(err), "error");
+						return;
+					}
+					if (!shouldRun) {
+						const shellCmd =
+							process.platform === "win32"
+								? `irm ${TERN_INSTALL_PS1_URL} | iex`
+								: `curl -fsSL ${TERN_INSTALL_SH_URL} | sh${version ? ` -s -- --version ${version}` : ""}`;
+						ctx.ui.notify(
+							[
+								"Install Tern (MIT, Stencil Labs) via signed release installer:",
+								`  Terminal:  frosty.omp tern install${version ? ` --version ${version}` : ""}`,
+								`  Shell:     ${shellCmd}`,
+								"  Or run `/tern install --run` right here to execute it now.",
+							].join("\n"),
+							"info",
+						);
+						return;
+					}
+					const result = childProcess.spawnSync(plan.command, [...plan.args], {
+						encoding: "utf8",
+						timeout: 120_000,
+						env,
+					});
+					if (result.status === 0) {
+						const after = probeTernEnvironment({ env, homeDir });
+						ctx.ui.notify(
+							`Tern installed successfully${after.version ? ` (v${after.version})` : ""}. Launch with \`frosty.omp tern\`.`,
+							"info",
+						);
+					} else {
+						const detail = (result.stderr || result.stdout || result.error?.message || "unknown error").trim();
+						ctx.ui.notify(`Tern install failed (exit ${result.status ?? "error"}): ${detail}`, "error");
+					}
+					return;
+				}
+
+				const ternBin = findTernBinary({ env, homeDir });
+				if (!ternBin) {
+					ctx.ui.notify(
+						"Tern is not installed yet. Run `frosty.omp tern install` (or `/tern install --run`) first.",
+						"warning",
+					);
+					return;
+				}
+
+				if (sub === "ls") {
+					const res = childProcess.spawnSync(ternBin, ["ls", ...rest], {
+						encoding: "utf8",
+						timeout: 5_000,
+						env,
+					});
+					const out = (res.stdout || res.stderr || "").trim();
+					ctx.ui.notify(
+						out || (res.status === 0 ? "No active Tern sessions." : "Failed to query `tern ls`."),
+						res.status === 0 ? "info" : "warning",
+					);
+					return;
+				}
+
+				if (sub === "split") {
+					const res = childProcess.spawnSync(ternBin, ["split", ...rest], {
+						encoding: "utf8",
+						timeout: 5_000,
+						cwd: ctx.cwd,
+						env,
+					});
+					const out = (res.stdout || res.stderr || "").trim();
+					ctx.ui.notify(
+						res.status === 0
+							? out || "Split opened in Tern."
+							: `tern split failed: ${out || res.error?.message || "error"}`,
+						res.status === 0 ? "info" : "error",
+					);
+					return;
+				}
+
+				if (sub === "open") {
+					if (rest.length > 0) {
+						const res = childProcess.spawnSync(ternBin, ["open", ...rest], {
+							encoding: "utf8",
+							timeout: 5_000,
+							cwd: ctx.cwd,
+							env,
+						});
+						const out = (res.stdout || res.stderr || "").trim();
+						ctx.ui.notify(
+							res.status === 0
+								? out || `Opened ${rest.join(" ")} in Tern.`
+								: `tern open failed: ${out || res.error?.message || "error"}`,
+							res.status === 0 ? "info" : "error",
+						);
+						return;
+					}
+					const frostyBin = resolveFrostyExecutable({ env, homeDir });
+					const plan = buildTernLaunchPlan({
+						ternBinary: ternBin,
+						frostyExecutable: frostyBin,
+						dir: ctx.cwd,
+						env,
+					});
+					const child = childProcess.spawn(plan.command, [...plan.args], {
+						detached: true,
+						stdio: "ignore",
+						env,
+					});
+					child.unref();
+					ctx.ui.notify(`Launching frosty.omp in Tern (${ctx.cwd})...`, "info");
+					return;
+				}
+
+				ctx.ui.notify(`Unknown /tern subcommand "${sub}". Run /tern help for usage.`, "warning");
 			},
 		});
 
@@ -1073,6 +1265,15 @@ export function createFrostyExtensionWithOptions(options?: FrostyExtensionOption
 				ctx.ui.setStatus("frosty-lean", undefined);
 				ctx.ui.setStatus("frosty-shield", undefined);
 			}
+		});
+
+		pi.on("before_agent_start", async (event, ctx) => {
+			if (ctx.agent.kind === "sub") return;
+			if (!isTernPane(env) || env.TERN_TSP === "0") return;
+			if (event.systemPrompt.some(part => part.includes("You are running inside Tern"))) return;
+			return {
+				systemPrompt: [...event.systemPrompt, TERN_SYSTEM_NOTE],
+			};
 		});
 
 		pi.on("input", async (event, ctx) => {
