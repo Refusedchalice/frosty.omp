@@ -510,10 +510,12 @@ export class BtwController {
 				if (!view.injected || taken.includes(view.injected)) continue;
 				view.delivery.set("failed");
 				view.handBack.set("editor");
+				this.#maybeSettleAside(view);
 			}
 		}
 		if (span.sessionId === this.ctx.sessionManager.getSessionId()) this.#placeHeldAside();
 		else if (this.#heldAside) this.#dropAside(this.#heldAside);
+		for (const view of span.asides) this.#maybeSettleAside(view);
 	}
 
 	/** Main started a run: a span left by a run that ended without `agent_end` (a transition) is handed back as stopped. */
@@ -541,8 +543,10 @@ export class BtwController {
 			message.aside?.handBack.set(span.ended === "stopped" ? "editor" : "agent");
 			// A queued message never got a turn: its card stops waiting.
 			const aside = message.aside;
-			if (aside && aside.turn.peek().status === "running")
+			if (aside && aside.turn.peek().status === "running") {
 				aside.turn.set({ ...aside.turn.peek(), status: "cancelled" });
+			}
+			this.#maybeSettleAside(aside);
 		}
 		const what = pending.length === 1 ? "your message" : `your ${pending.length} messages`;
 		if (span.ended === "stopped") {
@@ -591,6 +595,19 @@ export class BtwController {
 		}
 		view.block = this.ctx.present(() => BtwAside(view), { live: true, ...(before ? { before } : {}) });
 		this.#asideBlocks.add(view.block);
+		this.#maybeSettleAside(view);
+	}
+
+	/**
+	 * Settle a placed aside card once its turn has finished and no steer delivery is
+	 * still in flight (issue #23338): leaving `live: true` forever pins "Passed to the
+	 * agent" and blocks subsequent completed replies below it from retiring to scrollback.
+	 */
+	#maybeSettleAside(view: BtwAsideView | undefined): void {
+		if (!view?.block) return;
+		if (view.turn.peek().status === "running") return;
+		if (view.delivery.peek() === "sending") return;
+		this.ctx.shell.transcript.settle(view.block);
 	}
 
 	/** Whether `view` is on screen: held at the transcript's end, or placed in a block the transcript still shows. */
@@ -668,6 +685,7 @@ export class BtwController {
 			if (await this.#askInSpan(span, next)) return;
 			next.aside?.handBack.set("agent");
 			if (next.aside) next.aside.turn.set({ ...next.aside.turn.peek(), status: "cancelled" });
+			this.#maybeSettleAside(next.aside);
 			await this.#sendVerbatim(next);
 		}
 	}
@@ -710,12 +728,14 @@ export class BtwController {
 			(sent, reason) => {
 				this.#injects.set(key, sent ? "sent" : "ready");
 				aside?.delivery.set(sent ? "sent" : "failed");
+				this.#maybeSettleAside(aside);
 				this.#injectsChanged(request.record);
 				if (!sent) this.#error(`Aside could not steer the agent: ${reason ?? "dropped"}`);
 			},
 			() => {
 				this.#injects.set(key, "ready");
 				aside?.delivery.set("failed");
+				this.#maybeSettleAside(aside);
 			},
 			undefined,
 			// The question's images reach main with the request they belong to.
@@ -1318,6 +1338,7 @@ export class BtwController {
 		if (aside) {
 			const { answer, status, error } = getBtwLatestTurn(request.record);
 			aside.turn.set({ question: aside.turn.peek().question, answer, status, ...(error ? { error } : {}) });
+			this.#maybeSettleAside(aside);
 		}
 	}
 
