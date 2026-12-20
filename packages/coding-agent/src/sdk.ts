@@ -6323,6 +6323,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			setMcpServerInstructionsSource: source => {
 				hostMcpServerInstructions = source;
 			},
+			setHostMcpManager: manager => {
+				toolSession.mcpManager = manager;
+				toolSession.enableMCP = manager !== undefined ? true : enableMCP;
+			},
 			disconnectOwnedMcpManager: ownedMcpManager ? () => ownedMcpManager.disconnectAll() : undefined,
 			reloadOwnedMcpServers,
 			ttsrManager,

@@ -125,6 +125,7 @@ import type { ConfiguredThinkingLevel } from "../../utils/render-utils";
 import { canonicalizeMessage } from "../../session/transcript/thinking-display";
 import { createAcpClientBridge } from "./acp-client-bridge";
 import {
+	buildUserMessageChunks,
 	extractAssistantMessageText,
 	mapAgentSessionEventToAcpSessionUpdates,
 	normalizeReplayToolArguments,
@@ -3352,12 +3353,7 @@ export class AcpAgent implements Agent {
 			message.role === "user" ||
 			((message.role === "custom" || message.role === "hookMessage") && message.display === true)
 		) {
-			return this.#wrapReplayContent(
-				sessionId,
-				this.#extractReplayContent(message.content, undefined),
-				"user_message_chunk",
-				crypto.randomUUID(),
-			);
+			return buildUserMessageChunks(sessionId, message.content);
 		}
 		if (
 			message.role === "toolResult" &&
@@ -3746,6 +3742,7 @@ export class AcpAgent implements Agent {
 		}
 		if (Object.keys(configs).length === 0) {
 			record.mcpManager = undefined;
+			record.session.setHostMcpManager?.(undefined);
 			await record.session.refreshMCPTools([]);
 			return;
 		}
@@ -3796,6 +3793,7 @@ export class AcpAgent implements Agent {
 		// reconnect hook retries with the fresh credential. The client is told
 		// through a chunk instead of the session refusing to load.
 		record.mcpManager = manager;
+		record.session.setHostMcpManager?.(manager);
 		await enqueueMcpToolsRefresh();
 		// The failure chunk is queued, not sent: `#configureMcpServers` runs
 		// inside `#registerPreparedSession`, before the newSession/loadSession
@@ -3876,6 +3874,7 @@ export class AcpAgent implements Agent {
 				logger.warn("Failed to disconnect ACP MCP servers", { error });
 			}
 			record.mcpManager = undefined;
+			record.session.setHostMcpManager?.(undefined);
 		}
 		try {
 			await record.session.dispose({ reason });

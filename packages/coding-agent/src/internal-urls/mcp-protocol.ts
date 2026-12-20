@@ -255,7 +255,9 @@ export class McpProtocolHandler implements ProtocolHandler {
 		const scope = context?.session?.mcpServers;
 		// Not found, not an error: `read` takes an opaque `name:rest` that no server serves as a plain path.
 		if (scope?.length === 0) throw new McpResourceNotFoundError("This agent has no MCP servers (`mcp: none`).");
-		const loaded = await MCPManager.load();
+		// Prefer the session's own MCP manager (e.g. ACP sessions and their subagents, #23390)
+		// before falling back to the process-global manager.
+		const loaded = context?.session?.mcpManager ?? (await MCPManager.load());
 		// A caller limited by its agent's `mcp:` reads only its own servers' resources.
 		const mcpManager = loaded && scopeMCPManager(loaded, scope);
 		if (!mcpManager) {

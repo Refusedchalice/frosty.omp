@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import { INTENT_FIELD, toolIntentLabel } from "@oh-my-pi/pi-wire";
 import type {
+	PromptRequest,
 	SessionNotification,
 	SessionUpdate,
 	ToolCall,
@@ -195,7 +196,7 @@ export function mapAgentSessionEventToAcpSessionUpdates(
 		case "message_update":
 			return mapAssistantMessageUpdate(event, sessionId, options);
 		case "message_end":
-			return mapAssistantMessageEnd(event, sessionId, options);
+			return mapMessageEnd(event, sessionId, options);
 		case "tool_execution_start": {
 			if (isInternalAgentMessageTool(event.toolName, event.args)) return [];
 			const update = buildToolCallStartUpdate({
@@ -355,6 +356,63 @@ function mapAssistantMessageUpdate(
 			messageId,
 		}),
 	];
+}
+
+/**
+ * Convert a user or displayed custom/hook message's content into ACP
+ * `user_message_chunk` notifications. Shared between live `message_end` mapping
+ * and `session/load` replay so displayed advisor notes and extension messages
+ * match across both paths (#23515).
+ */
+export function buildUserMessageChunks(
+	sessionId: string,
+	content: unknown,
+	messageId: string = crypto.randomUUID(),
+	errorMessage?: string,
+): SessionNotification[] {
+	const blocks: PromptRequest["prompt"] = [];
+	if (typeof content === "string") {
+		if (content.length > 0) blocks.push({ type: "text", text: content });
+	} else if (Array.isArray(content)) {
+		for (const item of content) {
+			if (typeof item !== "object" || item === null || !("type" in item)) continue;
+			const typed = item as { type?: unknown; text?: unknown; data?: unknown; mimeType?: unknown };
+			if (typed.type === "text" && typeof typed.text === "string" && typed.text.length > 0) {
+				blocks.push({ type: "text", text: typed.text });
+				continue;
+			}
+			if (typed.type === "image" && typeof typed.data === "string" && typeof typed.mimeType === "string") {
+				blocks.push({ type: "image", data: typed.data, mimeType: typed.mimeType });
+			}
+		}
+	}
+	if (blocks.length === 0 && errorMessage) {
+		blocks.push({ type: "text", text: errorMessage });
+	}
+	return blocks.map(block =>
+		toSessionNotification(sessionId, {
+			sessionUpdate: "user_message_chunk",
+			content: block,
+			messageId,
+		}),
+	);
+}
+
+function isDisplayedCustomMessage(message: unknown): message is { role: "custom" | "hookMessage"; content: unknown } {
+	if (typeof message !== "object" || message === null) return false;
+	const candidate = message as { role?: unknown; display?: unknown };
+	return (candidate.role === "custom" || candidate.role === "hookMessage") && candidate.display === true;
+}
+
+function mapMessageEnd(
+	event: Extract<AgentSessionEvent, { type: "message_end" }>,
+	sessionId: string,
+	options: AcpEventMapperOptions,
+): SessionNotification[] {
+	if (isDisplayedCustomMessage(event.message)) {
+		return buildUserMessageChunks(sessionId, event.message.content);
+	}
+	return mapAssistantMessageEnd(event, sessionId, options);
 }
 
 function mapAssistantMessageEnd(

@@ -622,4 +622,67 @@ describe("ACP event mapper", () => {
 			expect(one(end("read", result), { cwd: dir }).locations).toEqual([{ path: file }]);
 		});
 	});
+
+	describe("displayed custom messages live emission (#23515)", () => {
+		it("emits user_message_chunk for live displayed custom/advisor and hookMessage events, skipping hidden ones", () => {
+			const advisorNote = mapAgentSessionEventToAcpSessionUpdates(
+				{
+					type: "message_end",
+					message: {
+						role: "custom",
+						customType: "advisor",
+						display: true,
+						content: "Check the lockfile before upgrading.",
+						timestamp: Date.now(),
+					} as any,
+				},
+				"sess-23515",
+			);
+			expect(advisorNote).toHaveLength(1);
+			expect(advisorNote[0]).toMatchObject({
+				sessionId: "sess-23515",
+				update: {
+					sessionUpdate: "user_message_chunk",
+					content: { type: "text", text: "Check the lockfile before upgrading." },
+				},
+			});
+
+			const hookMsg = mapAgentSessionEventToAcpSessionUpdates(
+				{
+					type: "message_end",
+					message: {
+						role: "hookMessage",
+						display: true,
+						content: [{ type: "text", text: "Hook status update" }],
+						timestamp: Date.now(),
+					} as any,
+				},
+				"sess-23515",
+			);
+			expect(hookMsg).toHaveLength(1);
+			expect(hookMsg[0]).toMatchObject({
+				sessionId: "sess-23515",
+				update: {
+					sessionUpdate: "user_message_chunk",
+					content: { type: "text", text: "Hook status update" },
+				},
+			});
+
+			// Hidden (model-only) custom messages stay off the ACP client stream
+			const hidden = mapAgentSessionEventToAcpSessionUpdates(
+				{
+					type: "message_end",
+					message: {
+						role: "custom",
+						customType: "advisor",
+						display: false,
+						content: "Internal hint only",
+						timestamp: Date.now(),
+					} as any,
+				},
+				"sess-23515",
+			);
+			expect(hidden).toEqual([]);
+		});
+	});
 });
