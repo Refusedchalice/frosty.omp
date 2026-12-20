@@ -35,6 +35,8 @@ export type IdleCompactionGateInput = {
 			compactionTriggerTokens?: number;
 			promptCacheStatus?: PromptCacheStatus;
 			lastAssistantTimestamp?: number;
+			/** Reply-settle timestamp (`message_end`) when observed live, so long turns do not count as idle time. */
+			lastAssistantSettledAt?: number;
 	  }
 );
 
@@ -112,16 +114,21 @@ export function evaluateIdleCompactionGate(input: IdleCompactionGateInput): Idle
 	// confirmed destination entry can veto a one-shot switch; ordinary resumes trust either.
 	if (input.promptCacheStatus?.state === "warm" && (!switched || !input.promptCacheStatus.inferred))
 		return { shouldRun: false, reason: "cache-warm" };
+	const nowMs = input.nowMs ?? Date.now();
+	const settledAt = input.lastAssistantSettledAt ?? input.lastAssistantTimestamp;
 	const kind = input.promptCacheStatus?.reason?.kind;
 	let coldReason: ColdReason;
 	if (switched) {
 		coldReason = "model-switch";
 	} else if (kind === "expired" || kind === "refresh-missed") {
+		// A long assistant turn (e.g. 4–7 minutes of thinking/streaming) can outlive a
+		// conservative 5-minute TTL measured from request dispatch; never treat an immediate
+		// follow-up right after reply settle as a cold resume (#23263).
+		if (settledAt !== undefined && nowMs - settledAt < IDLE_COMPACTION_MIN_SECONDS * 1000) {
+			return { shouldRun: false, reason: "below-timeout" };
+		}
 		coldReason = kind;
-	} else if (
-		input.lastAssistantTimestamp !== undefined &&
-		(input.nowMs ?? Date.now()) - input.lastAssistantTimestamp >= idleTimeoutMs(settings.idleTimeoutSeconds)
-	) {
+	} else if (settledAt !== undefined && nowMs - settledAt >= idleTimeoutMs(settings.idleTimeoutSeconds)) {
 		coldReason = "idle-timeout";
 	} else {
 		return { shouldRun: false, reason: "below-timeout" };

@@ -609,6 +609,8 @@ export interface SessionMaintenanceHost {
 	}): boolean;
 	persistTurnMessagesForMidRunCompaction(context: AgentTurnEndContext | undefined): Promise<boolean>;
 	findLastAssistantMessage(): AssistantMessage | undefined;
+	/** Reply-settle timestamp (`message_end`) for the last assistant message when observed live. */
+	getLastAssistantSettledAt?(): number | undefined;
 	disconnectFromAgent(): void;
 	reconnectToAgent(): void;
 	drainStrandedQueuedMessages(): void;
@@ -713,6 +715,12 @@ export interface SessionShakeOptions {
 	requireSpotlight?: boolean;
 	/** Optional Spotlight ranker override (used by tests and callers reusing an existing client). */
 	spotlightClient?: SpotlightRanker;
+	/**
+	 * Minimum token savings required before committing an elide shake. When
+	 * planned savings fall short, shake returns a 0-token no-op without
+	 * allocating an artifact or invalidating prompt caches (cold-resume guard, #23263).
+	 */
+	minTokensFreed?: number;
 }
 
 /** How a model reads a snapcompact archive: whether it may read reasoning and whether it takes images. */
@@ -1344,10 +1352,11 @@ export class SessionMaintenance {
 		});
 
 		// Pre-check candidate eligibility before paying for Spotlight ranking or artifact allocation.
+		const minTokensFreed = opts.minTokensFreed ?? 0;
 		const probePlan = planProgressiveShake(branchEntries, this.#tokenizer, config, {
 			toolResultsOnly: opts.toolResultsOnly,
 		});
-		if (probePlan.items.length === 0) {
+		if (probePlan.items.length === 0 || (minTokensFreed > 0 && probePlan.tokensFreed < minTokensFreed)) {
 			return { mode, toolResultsDropped: 0, blocksDropped: 0, tokensFreed: 0 };
 		}
 
@@ -1407,7 +1416,7 @@ export class SessionMaintenance {
 		let reservationFilled = false;
 		try {
 			assertCurrent();
-			if (plan.items.length === 0) {
+			if (plan.items.length === 0 || (minTokensFreed > 0 && plan.tokensFreed < minTokensFreed)) {
 				return { mode, toolResultsDropped: 0, blocksDropped: 0, tokensFreed: 0 };
 			}
 			if (reservedArtifact.path && reservedArtifact.id) {
@@ -1426,7 +1435,7 @@ export class SessionMaintenance {
 					throw new Error("shake could not save a recovery artifact");
 				}
 				plan = buildPlan(artifactId);
-				if (plan.items.length === 0) {
+				if (plan.items.length === 0 || (minTokensFreed > 0 && plan.tokensFreed < minTokensFreed)) {
 					return { mode, toolResultsDropped: 0, blocksDropped: 0, tokensFreed: 0 };
 				}
 			}
@@ -3672,6 +3681,7 @@ export class SessionMaintenance {
 				: {}),
 			promptCacheStatus: this.#host.getPromptCacheStatus(),
 			lastAssistantTimestamp: this.#host.findLastAssistantMessage()?.timestamp,
+			lastAssistantSettledAt: this.#host.getLastAssistantSettledAt?.(),
 		});
 	}
 
@@ -8241,9 +8251,14 @@ export class SessionMaintenance {
 				typeof triggerContextTokens === "number" && Number.isFinite(triggerContextTokens)
 					? Math.max(0, Math.round(triggerContextTokens))
 					: Math.max(0, Math.round(this.#projectCurrentBranchContextTokens()));
+			const minTokensFreed =
+				action === "shake" && reason === "idle" && (idleTrigger ?? "cold-resume") === "cold-resume"
+					? Math.floor(tokensBefore * 0.1)
+					: undefined;
 			const result = await this.#host.shake("elide", {
 				config: shakeConfig,
 				signal,
+				...(minTokensFreed && minTokensFreed > 0 ? { minTokensFreed } : {}),
 				...(reason === "idle" && {
 					idleMarker: {
 						method: action,

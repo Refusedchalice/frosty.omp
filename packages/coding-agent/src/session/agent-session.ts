@@ -1653,6 +1653,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	#replyPendingFor: string | undefined;
 	/** Whether a request of this session has settled; until then a startup change (tools, MCP servers) may fold. */
 	#replySettled = false;
+	/** Wall-clock settle time (`message_end`) of the last assistant message observed live in this process. */
+	#lastAssistantSettledAt: { message: AssistantMessage; settledAt: number } | undefined;
 	/** {@link #persistedHeadFor}'s last answer, valid while the branch view is the same object of the same length (held weakly: it holds the transcript). */
 	#persistedHeadMemo:
 		| { branch: WeakRef<object>; length: number; key: string; head: PersistedHead | undefined }
@@ -3811,6 +3813,13 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			scheduleCompactionContinuation: options => this.#scheduleCompactionContinuation(options),
 			persistTurnMessagesForMidRunCompaction: context => this.#persistTurnMessagesForMidRunCompaction(context),
 			findLastAssistantMessage: () => this.#findLastAssistantMessage(),
+			getLastAssistantSettledAt: () => {
+				const last = this.#findLastCompletedAssistantMessage();
+				if (!last) return undefined;
+				return this.#lastAssistantSettledAt?.message === last
+					? this.#lastAssistantSettledAt.settledAt
+					: last.timestamp;
+			},
 			disconnectFromAgent: () => this.#disconnectFromAgent(),
 			reconnectToAgent: () => this.#reconnectToAgent(),
 			drainStrandedQueuedMessages: () => this.#drainStrandedQueuedMessages(),
@@ -6160,6 +6169,9 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		// toolUse) assistant message and skipping settle-only work.
 		if (event.type === "message_end" && event.message.role === "assistant") {
 			this.#lastAssistantMessage = event.message;
+			if (event.message.stopReason !== "error" && event.message.stopReason !== "aborted") {
+				this.#lastAssistantSettledAt = { message: event.message, settledAt: Date.now() };
+			}
 			for (const block of event.message.content) {
 				if (block.type === "toolCall") this.#runToolCallIds.add(block.id);
 			}
@@ -7425,6 +7437,18 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		for (let i = messages.length - 1; i >= 0; i--) {
 			const msg = messages[i];
 			if (msg.role === "assistant") {
+				return msg as AssistantMessage;
+			}
+		}
+		return undefined;
+	}
+
+	/** Find the last completed (non-error, non-aborted) assistant message in agent state. */
+	#findLastCompletedAssistantMessage(): AssistantMessage | undefined {
+		const messages = this.agent.state.messages;
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const msg = messages[i];
+			if (msg.role === "assistant" && msg.stopReason !== "error" && msg.stopReason !== "aborted") {
 				return msg as AssistantMessage;
 			}
 		}

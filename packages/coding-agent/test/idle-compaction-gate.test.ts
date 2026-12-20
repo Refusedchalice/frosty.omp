@@ -204,4 +204,47 @@ describe("idle compaction gate", () => {
 			expect(evaluateIdleCompactionGate(input)).toMatchObject({ shouldRun: true, coldReason: "idle-timeout" });
 		});
 	}
+
+	it("does not trigger cold-resume seconds after a long assistant turn just settled (#23263)", () => {
+		// Turn started 312.2s ago (past the 300s cache TTL) but took 277.6s and settled only 34.6s ago.
+		const requestStart = nowMs - 312_200;
+		const replySettled = nowMs - 34_600;
+		const expiredAfterLongTurn: PromptCacheStatus = {
+			...warm,
+			state: "cold",
+			touchedAt: requestStart,
+			reason: { kind: "expired", at: requestStart + 300_000 },
+		};
+		expect(
+			evaluateIdleCompactionGate({
+				...resume,
+				contextTokens: 362_922,
+				lastAssistantTimestamp: requestStart,
+				lastAssistantSettledAt: replySettled,
+				promptCacheStatus: expiredAfterLongTurn,
+			}),
+		).toEqual({ shouldRun: false, reason: "below-timeout" });
+
+		// Fallback idle-timeout branch also counts from reply settle rather than request start.
+		expect(
+			evaluateIdleCompactionGate({
+				...resume,
+				contextTokens: 362_922,
+				lastAssistantTimestamp: requestStart,
+				lastAssistantSettledAt: replySettled,
+				promptCacheStatus: undefined,
+			}),
+		).toEqual({ shouldRun: false, reason: "below-timeout" });
+
+		// Once at least the minimum post-settle idle window (60s) has elapsed, expired cache triggers normally.
+		expect(
+			evaluateIdleCompactionGate({
+				...resume,
+				contextTokens: 362_922,
+				lastAssistantTimestamp: requestStart,
+				lastAssistantSettledAt: nowMs - 60_000,
+				promptCacheStatus: expiredAfterLongTurn,
+			}),
+		).toMatchObject({ shouldRun: true, coldReason: "expired" });
+	});
 });

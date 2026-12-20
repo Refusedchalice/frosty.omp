@@ -1258,6 +1258,26 @@ describe("AgentSession shake", () => {
 		expect(seenContexts[1]).toContain("released");
 	});
 
+	it("skips committing a micro-shake when planned savings fall below minTokensFreed (#23263)", async () => {
+		const payload = "M".repeat(4_000);
+		seedToolResult(payload);
+		appendRecentProtectedTail();
+		syncAgent();
+		const appendDeltaSpy = vi.spyOn(sessionManager, "appendShakeDelta");
+		const allocSpy = vi.spyOn(sessionManager, "allocateArtifactPath");
+
+		const skipped = await session.shake("elide", { minTokensFreed: 50_000 });
+		expect(skipped.tokensFreed).toBe(0);
+		expect(skipped.toolResultsDropped).toBe(0);
+		expect(appendDeltaSpy).not.toHaveBeenCalled();
+		expect(allocSpy).not.toHaveBeenCalled();
+
+		// Without the floor (or when savings exceed the floor), shake commits normally.
+		const committed = await session.shake("elide", { minTokensFreed: 100 });
+		expect(committed.tokensFreed).toBeGreaterThanOrEqual(100);
+		expect(appendDeltaSpy).toHaveBeenCalledTimes(1);
+	});
+
 	it("drops an earlier turn's unpaired tool call from a rebuild while the next turn streams", async () => {
 		const staleUser = userText("start", Date.now() - 2);
 		const staleAssistant = assistant(
