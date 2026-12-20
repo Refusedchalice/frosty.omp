@@ -761,6 +761,46 @@ describe("ProcessTerminalInput terminal quirks", () => {
 			h.clock.advance(600);
 			expect([h.input.rows, h.input.columns]).toEqual([30, 90]);
 		});
+
+		it("does not snap an in-band resize back to frozen Windows stdout before any console resize arrives (#22858)", async () => {
+			let deliverData: ((text: string) => void) | undefined;
+			const h = setup({
+				env: HERDR,
+				platform: "win32",
+				nativeWindowsConsole: true,
+				consoleMode: {
+					enable: () => 7,
+					restore: () => {},
+					read: onData => {
+						deliverData = onData;
+						return () => {};
+					},
+				},
+			});
+			h.stdout.columns = 144;
+			h.stdout.rows = 45;
+			const done = h.input.start();
+			deliverData!(`${DA1}${DA1}${DA1}`);
+			await done;
+			deliverData!("\x1b[?2048;2$y");
+			h.resizes.length = 0;
+
+			// Opening Herdr's Files drawer narrows the pane via in-band resize while Windows stdout stays frozen at 144×45.
+			deliverData!("\x1b[48;45;102;900;1020t");
+			expect([h.input.rows, h.input.columns]).toEqual([45, 102]);
+			// Advancing past HERDR_INBAND_SETTLE_MS must NOT snap back to the frozen 144×45 startup width.
+			h.clock.advance(600);
+			expect([h.input.rows, h.input.columns]).toEqual([45, 102]);
+			expect(h.resizes).toEqual([[102, 45]]);
+
+			// Closing the Files drawer sends the return resize to 144×45, which must still be applied.
+			deliverData!("\x1b[48;45;144;900;1440t");
+			expect([h.input.rows, h.input.columns]).toEqual([45, 144]);
+			expect(h.resizes).toEqual([
+				[102, 45],
+				[144, 45],
+			]);
+		});
 	});
 
 	it("refreshes tmux's background cache from the outer terminal before asking it", async () => {

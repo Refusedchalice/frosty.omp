@@ -455,6 +455,8 @@ export class ProcessTerminalInput implements TerminalInput {
 					this.#onData,
 					(columns, rows) => {
 						if (columns > 0 && rows > 0) this.#consoleSize = { columns, rows };
+						this.#cancelHerdrSettle?.();
+						this.#cancelHerdrSettle = null;
 						this.#resize({ columns, rows });
 					},
 					() => this.#disconnected("stdin failed"),
@@ -888,6 +890,10 @@ export class ProcessTerminalInput implements TerminalInput {
 		this.#cancelHerdrSettle?.();
 		this.#cancelHerdrSettle = null;
 		if (!this.#ptyOwnsSize) return;
+		// On native Windows (ConPTY), stdout.columns/rows stays frozen at startup size while
+		// the native console reader owns resize events (#22858). Do not snap an in-band resize
+		// back to that stale startup size before the console reader has delivered a live size.
+		if (this.#nativeConsole && this.#consoleSize === null) return;
 		const pty = this.#ptySize();
 		if (pty.columns === this.#size.columns && pty.rows === this.#size.rows) return;
 		this.#cancelHerdrSettle = this.#schedule(HERDR_INBAND_SETTLE_MS, () => {
