@@ -385,13 +385,44 @@ function resolveImportSpecifier(baseDir: string, source: string, packageRoot: st
 	throw projectError;
 }
 
-function resolveBareSpecifierWithinProject(source: string, baseDir: string): string {
+function barePackageName(source: string): string {
+	const segments = source.split("/");
+	return (source.startsWith("@") ? segments.slice(0, 2) : segments.slice(0, 1)).join("/");
+}
+
+/**
+ * Distinguish a genuinely stale Bun `node_modules` directory cache from an
+ * export/entry resolution failure inside a package Bun can already see (#22643).
+ */
+export function isPackageVisibleToBunResolver(
+	source: string,
+	baseDir: string,
+	resolveSync: (specifier: string, from: string) => string = Bun.resolveSync,
+): boolean {
+	const pkgName = barePackageName(source);
+	if (!pkgName) return false;
+	try {
+		resolveSync(`${pkgName}/package.json`, baseDir);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+export function resolveBareSpecifierWithinProject(
+	source: string,
+	baseDir: string,
+	resolveSync: (specifier: string, from: string) => string = Bun.resolveSync,
+): string {
 	let resolved: string;
 	try {
-		resolved = Bun.resolveSync(source, baseDir);
+		resolved = resolveSync(source, baseDir);
 	} catch (error) {
 		const installed = findInstalledPackageDir(source, baseDir);
 		if (!installed || !String(error).includes("Cannot find package")) throw error;
+		// If Bun can already resolve `<pkg>/package.json`, the package directory is
+		// visible and restarting the worker with `reset: true` will not help (#22643).
+		if (isPackageVisibleToBunResolver(source, baseDir, resolveSync)) throw error;
 		// Bun caches node_modules listings per process: a package installed after this worker
 		// first looked there stays invisible to it until the worker restarts.
 		throw new Error(
