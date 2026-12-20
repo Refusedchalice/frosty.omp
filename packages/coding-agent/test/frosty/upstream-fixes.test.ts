@@ -6,15 +6,31 @@
  * - #22932: Idle sleep hold paused while waiting on blocking `ask`/approval dialogs
  * - #22960: `/prewalk restart` autocompleting model roles instead of file paths
  * - #23117: Kitty keyboard flags left active on exit in iTerm2 (`CSI = 0;1 u` reset when initial=0)
+ * - #23128: `agents`/`claude` project walk canonicalizes symlinked `$HOME`
+ * - #23340: Bounded `pendingShell` and `btwAside` terminal dock previews preserve live transcript rows
+ * - #23568: `grep` does not double-split semicolon list entries on whitespace
+ * - #23574: Subagent provider abort with no error text does not falsely report `"Cancelled by caller"`
  * - Tokenizer resilience against non-iterable `message.content`
  */
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, vi } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import { Tokenizer } from "@oh-my-pi/pi-agent-core";
 import { ChatMessagePromptSchema } from "@oh-my-pi/pi-catalog/discovery/devin-proto";
 import { create, fromBinary, toBinary } from "@oh-my-pi/pi-catalog/discovery/protobuf";
 import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
+import { jsx } from "@oh-my-pi/pi-tui";
+import { createTestTerminal } from "@oh-my-pi/pi-tui/testing/terminal";
+import { getProjectPathCandidates } from "../../src/discovery/agents";
+import { getProjectWalkDirs } from "../../src/discovery/helpers";
 import { buildPrewalkArgumentCompletions } from "../../src/slash-commands/builtin-completions";
+import { GrepTool } from "../../src/tools/grep";
+import { Dock } from "../../src/ui/shell/dock";
+import "../../src/ui/styles/dock/preview";
 import {
 	disposeProgramStatus,
 	holdBlockedStatus,
@@ -26,6 +42,7 @@ import {
 	subscribeBlockedStatus,
 } from "../../src/utils/run-status";
 import { captureTerminalWrites } from "../helpers/Ucodingagen27";
+import { assistantText, executorOptions, fakeSession, mockCreateAgentSession } from "../helpers/ucodingagen9";
 
 describe("upstream bug regressions fixed in frosty.omp", () => {
 	const originalZellij = process.env.ZELLIJ;
@@ -34,6 +51,8 @@ describe("upstream bug regressions fixed in frosty.omp", () => {
 		if (originalZellij === undefined) delete process.env.ZELLIJ;
 		else process.env.ZELLIJ = originalZellij;
 		disposeProgramStatus();
+		vi.restoreAllMocks();
+		AgentRegistry.resetGlobalForTests();
 	});
 
 	it("#22223: protobuf toBinary recovers Uint8Array bytes after JSON round-trip", () => {
@@ -169,5 +188,178 @@ describe("upstream bug regressions fixed in frosty.omp", () => {
 
 		// Extra third positional arg does not return stale matches
 		expect(complete("restart @plan @smol extra")).toBeNull();
+	});
+
+	it("#23128: getProjectWalkDirs and agents project walk skip symlinked $HOME and stop there", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "frosty-23128-"));
+		try {
+			const realHome = path.join(root, "var-home", "user");
+			const symlinkHome = path.join(root, "home-link");
+			const subCwd = path.join(realHome, "scratch");
+			await fs.mkdir(subCwd, { recursive: true });
+			await fs.symlink(realHome, symlinkHome);
+
+			const canonicalCwd = await fs.realpath(subCwd);
+			const canonicalHome = await fs.realpath(realHome);
+			const ctx = {
+				cwd: canonicalCwd,
+				home: symlinkHome,
+				repoRoot: null,
+			} as any;
+
+			const walkDirs = getProjectWalkDirs(ctx);
+			expect(walkDirs).toEqual([canonicalCwd]);
+
+			const candidates = getProjectPathCandidates(ctx, "AGENTS.md");
+			expect(candidates).toEqual([
+				path.join(canonicalCwd, ".agent", "AGENTS.md"),
+				path.join(canonicalCwd, ".agents", "AGENTS.md"),
+			]);
+			// Must never include home's ~/.agents or climb to root/parent
+			expect(candidates.some(p => p.startsWith(path.join(canonicalHome, ".agents")))).toBe(false);
+		} finally {
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it.each(["inline", "fullscreen"] as const)(
+		"#23340: bounded pendingShell and btwAside previews keep live transcript visible in %s mode",
+		screen => {
+			for (const slotName of ["pendingShell", "btwAside"] as const) {
+				const dock = new Dock();
+				dock.slot(slotName).set(() =>
+					jsx("col", {
+						children: Array.from({ length: 22 }, (_, i) => jsx("text", { text: `preview-line-${i + 1}` })),
+					}),
+				);
+				dock.slot("composer").set(() => jsx("text", { text: "❯ composer" }));
+
+				const term = createTestTerminal(
+					() => ({
+						main: [jsx("text", { text: "LIVE_AGENT_OUTPUT_MARKER" })],
+						dock: dock.terminalViews(),
+					}),
+					{ columns: 80, rows: 24, screen: () => screen },
+				);
+				try {
+					const rendered =
+						screen === "fullscreen" ? (term.fullscreen() ?? []).join("\n") : term.screen().join("\n");
+					expect(rendered).toContain("LIVE_AGENT_OUTPUT_MARKER");
+					expect(rendered).toContain("❯ composer");
+					expect(rendered).toContain("more line");
+				} finally {
+					term.dispose();
+				}
+			}
+
+			// Both slots overflowing at once on 80x24 must still keep live transcript visible
+			const bothDock = new Dock();
+			for (const slotName of ["pendingShell", "btwAside"] as const) {
+				bothDock.slot(slotName).set(() =>
+					jsx("col", {
+						children: Array.from({ length: 22 }, (_, i) => jsx("text", { text: `${slotName}-${i + 1}` })),
+					}),
+				);
+			}
+			bothDock.slot("composer").set(() => jsx("text", { text: "❯ composer" }));
+			const bothTerm = createTestTerminal(
+				() => ({
+					main: [jsx("text", { text: "LIVE_AGENT_OUTPUT_BOTH" })],
+					dock: bothDock.terminalViews(),
+				}),
+				{ columns: 80, rows: 24, screen: () => screen },
+			);
+			try {
+				const rendered =
+					screen === "fullscreen" ? (bothTerm.fullscreen() ?? []).join("\n") : bothTerm.screen().join("\n");
+				expect(rendered).toContain("LIVE_AGENT_OUTPUT_BOTH");
+				expect(rendered).toContain("❯ composer");
+			} finally {
+				bothTerm.dispose();
+			}
+		},
+	);
+
+	it("#23568: grep does not turn a missing spaced entry in a semicolon list into a recursive directory search", async () => {
+		const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "frosty-23568-"));
+		try {
+			await fs.mkdir(path.join(cwd, "notes"), { recursive: true });
+			await fs.writeFile(path.join(cwd, "one.md"), "MARK-one\n");
+			await fs.writeFile(path.join(cwd, "notes", "unrelated.md"), "MARK-unrelated\n");
+			await fs.writeFile(path.join(cwd, "notes", "wanted.md"), "MARK-notes-wanted\n");
+			await fs.writeFile(path.join(cwd, "wanted.md"), "MARK-root-wanted\n");
+
+			const tool = new GrepTool({
+				cwd,
+				settings: Settings.isolated(),
+				getSessionFile: () => null,
+				getSessionSpawns: () => null,
+				hasUI: false,
+			} as any);
+
+			const missingEntry = await tool.execute("s1", { pattern: "MARK-", path: "one.md;notes/ wanted.md" });
+			const missingText = missingEntry.content.map(c => (c.type === "text" ? c.text : "")).join("\n");
+			expect(missingText).toContain("MARK-one");
+			expect(missingText).not.toContain("MARK-unrelated");
+			expect(missingText).not.toContain("MARK-root-wanted");
+
+			// Valid semicolon pair still finds both files
+			const validPair = await tool.execute("s2", { pattern: "MARK-", path: "one.md;notes/wanted.md" });
+			const validText = validPair.content.map(c => (c.type === "text" ? c.text : "")).join("\n");
+			expect(validText).toContain("MARK-one");
+			expect(validText).toContain("MARK-notes-wanted");
+			expect(validText).not.toContain("MARK-unrelated");
+		} finally {
+			await fs.rm(cwd, { recursive: true, force: true });
+		}
+	});
+
+	it("#23574: subagent provider abort without error text does not falsely report Cancelled by caller", async () => {
+		for (const errorMessage of [undefined, "", "   "]) {
+			const fake = fakeSession({
+				onPrompt: f => {
+					f.say({
+						...assistantText(""),
+						stopReason: "aborted",
+						...(errorMessage !== undefined ? { errorMessage } : {}),
+					});
+				},
+			});
+			mockCreateAgentSession(fake.session);
+			const res = await runSubprocess(executorOptions({ settings: Settings.isolated() }));
+			expect(res.aborted).toBe(true);
+			expect(res.exitCode).toBe(1);
+			expect(res.abortReason).toBe("Request was aborted");
+			expect(res.abortReason).not.toBe("Cancelled by caller");
+		}
+
+		// Real mid-run caller signal abort still reports Cancelled by caller (empty reason) or custom reason
+		const emptyReasonController = new AbortController();
+		const fakeCallerAbort = fakeSession({
+			onPrompt: f => {
+				emptyReasonController.abort("");
+				f.say({ ...assistantText(""), stopReason: "aborted" });
+			},
+		});
+		mockCreateAgentSession(fakeCallerAbort.session);
+		const callerRes = await runSubprocess(
+			executorOptions({ settings: Settings.isolated(), signal: emptyReasonController.signal }),
+		);
+		expect(callerRes.aborted).toBe(true);
+		expect(callerRes.abortReason).toBe("Cancelled by caller");
+
+		const customReasonController = new AbortController();
+		const fakeCustomAbort = fakeSession({
+			onPrompt: f => {
+				customReasonController.abort("user cancelled");
+				f.say({ ...assistantText(""), stopReason: "aborted" });
+			},
+		});
+		mockCreateAgentSession(fakeCustomAbort.session);
+		const customRes = await runSubprocess(
+			executorOptions({ settings: Settings.isolated(), signal: customReasonController.signal }),
+		);
+		expect(customRes.aborted).toBe(true);
+		expect(customRes.abortReason).toBe("user cancelled");
 	});
 });
