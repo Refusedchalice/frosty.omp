@@ -60,4 +60,25 @@ describe("XlsxConverter", () => {
 		const { markdown } = await new XlsxConverter().convert(input, { extension: ".xlsx" });
 		expect(markdown).toBe("## Data\n\n|  001 & true | part two  |\n| --- | --- |\n| FALSE |  |");
 	});
+
+	it("reads XLSX worksheets and shared strings that use an XML namespace prefix (#23567)", async () => {
+		const bytes = await encodeArchive("zip", [
+			[
+				"xl/workbook.xml",
+				`<x:workbook xmlns:x="${NS}" xmlns:rel="${REL_NS}"><x:sheets><x:sheet name="Demo" sheetId="1" rel:id="rId1"/></x:sheets></x:workbook>`,
+			],
+			[
+				"xl/_rels/workbook.xml.rels",
+				`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL_NS}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+			],
+			["xl/sharedStrings.xml", `<x:sst xmlns:x="${NS}"><x:si><x:t>HELLO</x:t></x:si></x:sst>`],
+			[
+				"xl/worksheets/sheet1.xml",
+				`<x:worksheet xmlns:x="${NS}"><x:sheetData><x:row r="1"><x:c r="A1" t="s"><x:v>0</x:v></x:c><x:c r="B1" t="inlineStr"><x:is><x:t>WORLD</x:t></x:is></x:c></x:row></x:sheetData></x:worksheet>`,
+			],
+		]);
+
+		const { markdown } = await new XlsxConverter().convert(Buffer.from(bytes), { extension: ".xlsx" });
+		expect(markdown).toBe("## Demo\n\n| HELLO | WORLD |\n| --- | --- |");
+	});
 });
