@@ -161,6 +161,26 @@ ON CONFLICT(id) DO UPDATE SET
 	tx(threads);
 }
 
+/** Return the newest thread rows considered by {@link claimStage1Jobs}. */
+export function listCandidateStage1Threads(db: Database, limit: number): MemoryThread[] {
+	const rows = db
+		.prepare("SELECT id, updated_at, rollout_path, cwd, source_kind FROM threads ORDER BY updated_at DESC LIMIT ?")
+		.all(limit) as Array<{
+		id: string;
+		updated_at: number;
+		rollout_path: string;
+		cwd: string;
+		source_kind: string;
+	}>;
+	return rows.map(row => ({
+		id: row.id,
+		updatedAt: row.updated_at,
+		rolloutPath: row.rollout_path,
+		cwd: row.cwd,
+		sourceKind: row.source_kind,
+	}));
+}
+
 function ensureStage1Job(db: Database, threadId: string): void {
 	db.prepare(`
 INSERT OR IGNORE INTO jobs (kind, job_key, status, retry_remaining, input_watermark, last_success_watermark)

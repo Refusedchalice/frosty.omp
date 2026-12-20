@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { collectThreads } from "@oh-my-pi/pi-coding-agent/memories";
+import { collectThreads, refreshCandidateThreadMtimes } from "@oh-my-pi/pi-coding-agent/memories";
+import {
+	claimStage1Jobs,
+	closeMemoryDb,
+	openMemoryDb,
+	upsertThreads,
+} from "@oh-my-pi/pi-coding-agent/memories/storage";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
 
 describe("collectThreads", () => {
@@ -66,6 +72,63 @@ describe("collectThreads", () => {
 			expect(await summary()).toEqual([["big-id", "/big/project", "cli"]]);
 		} finally {
 			fileSpy.mockRestore();
+		}
+	});
+
+	it("re-stats candidate session files before claiming so active cross-project sessions stay idle-gated (#22997)", async () => {
+		const sessionPath = path.join(tempDir, "session-a.jsonl");
+		await Bun.write(sessionPath, `${header("session-a", "/projects/a")}{"type":"user"}\n`);
+
+		const nowSec = Math.floor(Date.now() / 1000);
+		const thirteenHoursAgo = nowSec - 13 * 3600;
+		const oneHourAgo = nowSec - 1 * 3600;
+		const db = openMemoryDb(":memory:");
+		try {
+			// Project A was scanned 13 hours ago, so its stored threads row looks idle past 12h.
+			upsertThreads(db, [
+				{
+					id: "session-a",
+					updatedAt: thirteenHoursAgo,
+					rolloutPath: sessionPath,
+					cwd: "/projects/a",
+					sourceKind: "cli",
+				},
+			]);
+
+			// Session A was resumed and written to 1 hour ago; Project B starts up without scanning Project A's dir.
+			await fs.utimes(sessionPath, oneHourAgo, oneHourAgo);
+			await refreshCandidateThreadMtimes(db, 100, { currentThreadId: "session-b" });
+
+			const claimsWhileActive = claimStage1Jobs(db, {
+				nowSec,
+				threadScanLimit: 100,
+				maxRolloutsPerStartup: 10,
+				maxRolloutAgeDays: 30,
+				minRolloutIdleHours: 12,
+				leaseSeconds: 600,
+				runningConcurrencyCap: 4,
+				workerId: "worker-b",
+				excludeThreadIds: ["session-b"],
+			});
+			expect(claimsWhileActive).toEqual([]);
+
+			// Once 13 hours pass after that latest write, Project B claims it stamped with the live mtime.
+			const claimsOnceIdle = claimStage1Jobs(db, {
+				nowSec: oneHourAgo + 13 * 3600,
+				threadScanLimit: 100,
+				maxRolloutsPerStartup: 10,
+				maxRolloutAgeDays: 30,
+				minRolloutIdleHours: 12,
+				leaseSeconds: 600,
+				runningConcurrencyCap: 4,
+				workerId: "worker-b",
+				excludeThreadIds: ["session-b"],
+			});
+			expect(claimsOnceIdle).toHaveLength(1);
+			expect(claimsOnceIdle[0]?.threadId).toBe("session-a");
+			expect(claimsOnceIdle[0]?.sourceUpdatedAt).toBe(oneHourAgo);
+		} finally {
+			closeMemoryDb(db);
 		}
 	});
 });

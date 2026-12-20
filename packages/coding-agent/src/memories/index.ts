@@ -42,6 +42,7 @@ import {
 	closeMemoryDb,
 	enqueueGlobalWatermark,
 	heartbeatGlobalJob,
+	listCandidateStage1Threads,
 	listStage1OutputsForGlobal,
 	type MemoryThread,
 	markGlobalPhase2Failed,
@@ -436,7 +437,6 @@ async function runPhase1(options: MemoryStartupOptions): Promise<void> {
 	if (!isMemoryStartupActive(options)) return;
 	const { session, modelRegistry, agentDir, config } = options;
 	const db = openMemoryDb(getAgentDbPath(agentDir));
-	const nowSec = unixNow();
 	const workerId = `memory-${process.pid}`;
 	const memoryRoot = getMemoryRoot(agentDir, session.sessionManager.getCwd());
 	const currentThreadId = session.sessionManager.getSessionId();
@@ -464,7 +464,14 @@ async function runPhase1(options: MemoryStartupOptions): Promise<void> {
 			return;
 		}
 
+		// Re-stat candidate session files from other projects before claiming so an actively
+		// written/resumed session is never extracted before minRolloutIdleHours elapses (#22997).
+		await refreshCandidateThreadMtimes(db, config.threadScanLimit, {
+			currentThreadId,
+			skipRolloutPaths: new Set(threads.map(thread => thread.rolloutPath)),
+		});
 		if (!isMemoryStartupActive(options)) return;
+		const nowSec = unixNow();
 		const claims = claimStage1Jobs(db, {
 			nowSec,
 			threadScanLimit: config.threadScanLimit,
@@ -742,6 +749,32 @@ function markPhase2FailureWithFallback(
 			reason,
 			inputWatermark: claim.inputWatermark,
 		});
+	}
+}
+
+/** @internal Exported for unit-testing. Re-stats candidate session files so idleness reflects live writes (#22997). */
+export async function refreshCandidateThreadMtimes(
+	db: Database,
+	threadScanLimit: number,
+	options?: { currentThreadId?: string; skipRolloutPaths?: ReadonlySet<string> },
+): Promise<void> {
+	const candidates = listCandidateStage1Threads(db, threadScanLimit);
+	const refreshed: MemoryThread[] = [];
+	for (const row of candidates) {
+		if (options?.currentThreadId && row.id === options.currentThreadId) continue;
+		if (options?.skipRolloutPaths?.has(row.rolloutPath)) continue;
+		try {
+			const stat = await fs.stat(row.rolloutPath);
+			const mtimeSec = Math.floor(stat.mtimeMs / 1000);
+			if (mtimeSec !== row.updatedAt) {
+				refreshed.push({ ...row, updatedAt: mtimeSec });
+			}
+		} catch {
+			// Leave missing or unreadable files untouched; stage1 handles absent paths.
+		}
+	}
+	if (refreshed.length > 0) {
+		upsertThreads(db, refreshed);
 	}
 }
 
