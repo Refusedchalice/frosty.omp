@@ -68,8 +68,13 @@ export async function sweepConversations(root: string, now = Date.now()): Promis
 	}
 }
 
-/** Read and record a nonempty turn-end checkpoint bound to this exact transcript digest. */
-export function readConversationCheckpoint(geminiDir: string, id: string, digest: string): AntigravityCliCheckpoint {
+/** Read and record a nonempty turn-end checkpoint bound to this exact transcript digest (and optional ledger entries). */
+export function readConversationCheckpoint(
+	geminiDir: string,
+	id: string,
+	digest: string,
+	entries?: readonly LedgerEntry[],
+): AntigravityCliCheckpoint {
 	if (!DIGEST.test(digest)) throw new Error("Invalid Antigravity CLI transcript digest");
 	const store = conversationStorePath(geminiDir, id);
 	const db = openSqliteReader(store);
@@ -86,8 +91,43 @@ export function readConversationCheckpoint(geminiDir: string, id: string, digest
 		db.close();
 	}
 	// Independent host metadata: agy's schema and source history remain untouched.
-	appendFileSync(`${store}.checkpoints`, `${JSON.stringify({ digest, checkpoint, fingerprint })}\n`, { mode: 0o600 });
+	appendFileSync(
+		`${store}.checkpoints`,
+		`${JSON.stringify({ digest, checkpoint, fingerprint, ...(entries ? { entries } : {}) })}\n`,
+		{ mode: 0o600 },
+	);
 	return checkpoint;
+}
+
+/**
+ * Resolve recorded per-message ledger entries for a checkpoint `digest`, so `restore` can validate
+ * locally shaken or pruned prefixes with the same `holds()` semantics as live `resume` (#22790).
+ * Falls back to the conversation's `.ledger` sidecar for checkpoints recorded before entries were stored.
+ */
+export function readCheckpointEntries(geminiDir: string, id: string, digest: string): LedgerEntry[] | undefined {
+	if (!DIGEST.test(digest)) return undefined;
+	const store = conversationStorePath(geminiDir, id);
+	try {
+		const lines = readFileSync(`${store}.checkpoints`, "utf8").split("\n");
+		for (let index = lines.length - 1; index >= 0; index--) {
+			const line = lines[index];
+			if (!line) continue;
+			try {
+				const record: unknown = JSON.parse(line);
+				if (isRecord(record) && record.digest === digest && Array.isArray(record.entries)) {
+					return record.entries as LedgerEntry[];
+				}
+			} catch {
+				/* Skip incomplete trailing lines. */
+			}
+		}
+	} catch (error) {
+		if (!isEnoent(error)) return undefined;
+	}
+	const ledger = readLedger(geminiDir, id);
+	if (!ledger) return undefined;
+	const turnIndex = ledger.entries.findIndex(entry => entry.turnDigest === digest);
+	return turnIndex >= 0 ? ledger.entries.slice(0, turnIndex + 1) : undefined;
 }
 
 /**
@@ -102,14 +142,15 @@ export function forkConversation(
 	at?: { checkpoint: AntigravityCliCheckpoint; digest: string },
 ): string {
 	const store = conversationStorePath(from, sourceId);
-	let fingerprint: string | undefined;
+	let recorded: RecordedCheckpoint | undefined;
 	if (at) {
 		assertCheckpoint(at.checkpoint);
-		fingerprint = recordedFingerprint(store, at.checkpoint, at.digest);
-		if (!DIGEST.test(at.digest) || !fingerprint) {
+		recorded = recordedCheckpoint(store, at.checkpoint, at.digest);
+		if (!DIGEST.test(at.digest) || !recorded) {
 			throw new Error("Antigravity CLI checkpoint was not recorded for this transcript");
 		}
 	}
+	const fingerprint = recorded?.fingerprint;
 	const forkId = crypto.randomUUID();
 	const target = conversationStorePath(to, forkId);
 	try {
@@ -143,7 +184,11 @@ export function forkConversation(
 			fork.close();
 		}
 		if (at) {
-			appendFileSync(`${target}.checkpoints`, `${JSON.stringify({ ...at, fingerprint })}\n`, { mode: 0o600 });
+			appendFileSync(
+				`${target}.checkpoints`,
+				`${JSON.stringify({ ...at, fingerprint, ...(recorded?.entries ? { entries: recorded.entries } : {}) })}\n`,
+				{ mode: 0o600 },
+			);
 		} else {
 			// Identical rows keep every recorded checkpoint valid in the copy.
 			try {
@@ -250,7 +295,16 @@ function assertIdentity(db: Database, id: string): void {
 		throw new Error("Antigravity CLI conversation identity mismatch");
 }
 
-function recordedFingerprint(store: string, checkpoint: AntigravityCliCheckpoint, digest: string): string | undefined {
+interface RecordedCheckpoint {
+	fingerprint: string;
+	entries?: LedgerEntry[];
+}
+
+function recordedCheckpoint(
+	store: string,
+	checkpoint: AntigravityCliCheckpoint,
+	digest: string,
+): RecordedCheckpoint | undefined {
 	let records: string;
 	try {
 		records = readFileSync(`${store}.checkpoints`, "utf8");
@@ -273,8 +327,12 @@ function recordedFingerprint(store: string, checkpoint: AntigravityCliCheckpoint
 				record.checkpoint.steps === checkpoint.steps &&
 				record.checkpoint.generations === checkpoint.generations &&
 				record.checkpoint.executions === checkpoint.executions
-			)
-				return record.fingerprint;
+			) {
+				return {
+					fingerprint: record.fingerprint,
+					entries: Array.isArray(record.entries) ? (record.entries as LedgerEntry[]) : undefined,
+				};
+			}
 		} catch {
 			/* An incomplete trailing record is not a checkpoint. */
 		}

@@ -5,8 +5,11 @@ import { parseSpillUrl, spillUrl } from "./spill-url";
 const OPENING_XML = /^<([a-z_-]+)(?:\s+[^>]*)?>$/;
 const CLOSING_XML = /^<\/([a-z_-]+)>$/;
 const PLACEHOLDER = /\[shaken ~\d+ tokens(?: — recover: ([^\s]+) \(region [1-9]\d*\))?\](?=\r?\n|$)/y;
+const WHOLE_PLACEHOLDER = /^\[shaken ~\d+ tokens(?: — recover: ([^\s]+) \(region [1-9]\d*\))?\]$/;
 const COMPACT_FOOTER =
 	/\[… \d+ lines? compacted \(~\d+ tokens\)(?: — recover: ([^\s]+) \(region [1-9]\d*\))?\](?=\r?\n|$)/;
+const TRAILING_COMPACT_FOOTER =
+	/(?:^|\n)\[… \d+ lines? compacted \(~\d+ tokens\)(?: — recover: ([^\s]+) \(region [1-9]\d*\))?\]$/;
 const SIGNAL_LINE =
 	/(?:^|\s)(?:error|fail(?:ed|ure)?|panic|exception|traceback|assertion|warn(?:ing)?)\b|^(?:@@\s|---\s|\+\+\+\s|#{1,3}\s|(?:export\s+)?(?:async\s+)?(?:function|class|interface|type|const|enum)\s|(?:pub\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s|(?:async\s+)?def\s)/i;
 const DEFAULT_COMPACT_MAX_LINES = 20;
@@ -204,4 +207,24 @@ export function matchesShakenText(original: string, candidate: string): boolean 
 		start = range.end;
 	}
 	return candidate.length - offset === original.length - start && candidate.startsWith(original.slice(start), offset);
+}
+
+function hasValidOptionalSpillUrl(url: string | undefined): boolean {
+	if (url === undefined) return true;
+	const id = parseSpillUrl(url);
+	return id !== undefined && url === spillUrl(id);
+}
+
+/**
+ * Match unchanged text, in-place block shake replacements, or whole-value elision/compaction
+ * placeholders (for shaken `toolCall` arguments that are not fenced/XML regions).
+ */
+export function matchesShakenValueText(original: string, candidate: string): boolean {
+	if (matchesShakenText(original, candidate)) return true;
+	if (original.length === 0) return false;
+	const placeholder = WHOLE_PLACEHOLDER.exec(candidate);
+	if (placeholder) return hasValidOptionalSpillUrl(placeholder[1]);
+	const compact = TRAILING_COMPACT_FOOTER.exec(candidate);
+	if (compact) return hasValidOptionalSpillUrl(compact[1]);
+	return false;
 }

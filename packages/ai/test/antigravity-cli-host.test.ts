@@ -1392,4 +1392,59 @@ describe("AgyHost on-disk conversations", () => {
 			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
 		}
 	});
+
+	it("restores an on-disk checkpoint across a new host after tool-result pruning and toolExchange shake (#22790)", async () => {
+		const harness = new Harness();
+		const prompts: ContentBlock[][] = [];
+		const makeHost = () => new AgyHost({ schedule: harness.schedule, startTransport: toolLoop(harness, prompts) });
+		const host1 = makeHost();
+		const host2 = makeHost();
+		try {
+			// Turn 1 runs in host1; seed the agy checkpoint tables before the turn finishes so a real checkpoint is recorded.
+			const messages: Message[] = [user("read big.txt")];
+			const parked = await run(host1, harness, messages, harness.geminiDir, "v1");
+			const sessionId = harness.sessions[0]!;
+			const db = new Database(conversationStorePath(harness.geminiDir, sessionId));
+			try {
+				db.run("CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data TEXT)");
+				db.run("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data TEXT)");
+				db.run("CREATE TABLE executor_metadata (idx INTEGER PRIMARY KEY, data TEXT)");
+				db.run("INSERT INTO parent_references VALUES (0, 'p0')");
+				db.run("INSERT INTO gen_metadata VALUES (0, 'g0')");
+				db.run("INSERT INTO executor_metadata VALUES (0, 'e0')");
+			} finally {
+				db.close();
+			}
+			messages.push(parked.output, readResult(parked.output, "contents of big.txt"));
+			const answered = await run(host1, harness, messages, harness.geminiDir, "v1");
+			messages.push(answered.output);
+			expect(answered.output.providerPayload?.type).toBe("antigravityCli");
+			expect(answered.output.providerPayload?.checkpoint).toBeDefined();
+
+			// Simulate switching to another provider for a turn, running /shake (collapsing the earlier toolExchange),
+			// and restarting into a brand-new host2 with no live memory ledger.
+			const call = parked.output.content.find(block => block.type === "toolCall")!;
+			const shakenMessages: Message[] = [
+				messages[0]!,
+				assistantMessage([{ type: "toolCall", id: call.id, name: call.name, arguments: {} }]),
+				toolResultMessage(call.id, "[read — shaken]", { toolName: "read", collapsedStub: true }),
+				answered.output,
+				user("another provider turn"),
+				assistantMessage([{ type: "text", text: "other provider reply" }], { stopReason: "stop" }),
+				user("back on agy"),
+			];
+
+			const restored = await run(host2, harness, shakenMessages, harness.geminiDir, "v1");
+			expect(restored.output.stopReason).toBe("stop");
+			// Forked and loaded the on-disk checkpoint instead of starting a fresh full-history replay.
+			expect(harness.sessions).toHaveLength(1);
+			expect(harness.loadSessions).toHaveLength(1);
+			expect(promptText(prompts.at(-1)!)).toContain("other provider reply");
+			expect(promptText(prompts.at(-1)!)).not.toContain("read big.txt");
+		} finally {
+			host1.close();
+			host2.close();
+			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
+		}
+	});
 });

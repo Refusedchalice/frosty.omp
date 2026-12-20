@@ -5,6 +5,7 @@ import {
 	planTurn,
 	replayPrompt,
 	toolResultDelivery,
+	transcriptDigest,
 } from "@oh-my-pi/pi-ai/providers/antigravity-cli/reconcile";
 import type { ImageContent, Message, TextContent, UserMessage } from "@oh-my-pi/pi-ai/types";
 import { assistantMessage, toolResultMessage } from "./helpers/uai2";
@@ -161,6 +162,108 @@ describe("antigravity-cli planTurn", () => {
 		const ledger = { entries: ledgerEntries(messages) };
 		messages[0] = user(replacement);
 		expect(planTurn([...messages, user("next")], ledger).kind).toBe("fresh");
+	});
+
+	it("resumes live conversation after toolCallArg shake and toolExchange collapsed stub shake (#22790)", () => {
+		const orig: Message[] = [
+			user("write big file"),
+			assistantMessage([
+				{ type: "toolCall", id: "c1", name: "write", arguments: { path: "a.txt", content: "x".repeat(5000) } },
+			]),
+			toolResultMessage("c1", "ok", { toolName: "write" }),
+			assistantMessage([{ type: "text", text: "done" }], { stopReason: "stop" }),
+		];
+		const ledger = { entries: ledgerEntries(orig) };
+		const next = user("next");
+
+		// 1. toolCallArg shake (argument string replaced with shake placeholder)
+		const shakenArg: Message[] = [
+			orig[0]!,
+			assistantMessage([
+				{
+					type: "toolCall",
+					id: "c1",
+					name: "write",
+					arguments: { path: "a.txt", content: "[shaken ~1250 tokens — recover: local://1.log (region 1)]" },
+				},
+			]),
+			orig[2]!,
+			orig[3]!,
+			next,
+		];
+		expect(planTurn(shakenArg, ledger)).toEqual({ kind: "resume", toolResult: undefined, input: [next] });
+
+		// 2. toolExchange collapsed stub pair (empty toolCall arguments + collapsedStub toolResult)
+		const collapsedExchange: Message[] = [
+			orig[0]!,
+			assistantMessage([{ type: "toolCall", id: "c1", name: "write", arguments: {} }]),
+			toolResultMessage("c1", "[write — shaken]", { toolName: "write", collapsedStub: true }),
+			orig[3]!,
+			next,
+		];
+		expect(planTurn(collapsedExchange, ledger)).toEqual({ kind: "resume", toolResult: undefined, input: [next] });
+
+		// 3. Emptying toolCall arguments WITHOUT collapsedStub on the paired toolResult still reseeds.
+		const uncollapsedEmpty: Message[] = [
+			orig[0]!,
+			assistantMessage([{ type: "toolCall", id: "c1", name: "write", arguments: {} }]),
+			orig[2]!,
+			orig[3]!,
+			next,
+		];
+		expect(planTurn(uncollapsedEmpty, ledger).kind).toBe("fresh");
+	});
+
+	it("restores on-disk checkpoints via recorded ledger entries after prune or shake, while still rejecting real edits (#22790)", () => {
+		const conversationId = "00000000-0000-4000-8000-000000000001";
+		const checkpoint = { steps: 4, generations: 1, executions: 1 };
+		const orig: Message[] = [
+			user("hi"),
+			assistantMessage([
+				{ type: "toolCall", id: "c1", name: "write", arguments: { path: "a.txt", content: "x".repeat(5000) } },
+			]),
+			toolResultMessage("c1", "ok", { toolName: "write" }),
+			assistantMessage([{ type: "text", text: "done" }], { stopReason: "stop" }),
+		];
+		const digest = transcriptDigest(orig);
+		orig[3] = assistantMessage([{ type: "text", text: "done" }], {
+			stopReason: "stop",
+			providerPayload: { type: "antigravityCli", conversationId, digest, checkpoint },
+		});
+		const recorded = ledgerEntries(orig);
+		const resolver = (id: string, targetDigest: string) =>
+			id === conversationId && targetDigest === digest ? recorded : undefined;
+		const next = user("next");
+
+		// Pruned toolResult + no live ledger -> restore
+		const afterPrune: Message[] = [
+			orig[0]!,
+			orig[1]!,
+			toolResultMessage("c1", "[Uneventful result elided]", { toolName: "write", prunedAt: 12345 }),
+			orig[3]!,
+			next,
+		];
+		expect(planTurn(afterPrune, undefined, resolver)).toEqual({
+			kind: "restore",
+			conversationId,
+			digest,
+			checkpoint,
+			replay: [next],
+		});
+
+		// Collapsed toolExchange + no live ledger -> restore
+		const afterCollapse: Message[] = [
+			orig[0]!,
+			assistantMessage([{ type: "toolCall", id: "c1", name: "write", arguments: {} }]),
+			toolResultMessage("c1", "[write — shaken]", { toolName: "write", collapsedStub: true }),
+			orig[3]!,
+			next,
+		];
+		expect(planTurn(afterCollapse, undefined, resolver).kind).toBe("restore");
+
+		// Genuine edit to earlier user prompt -> must NOT restore (reseeds fresh)
+		const editedUser: Message[] = [user("actually do something else"), orig[1]!, orig[2]!, orig[3]!, next];
+		expect(planTurn(editedUser, undefined, resolver).kind).toBe("fresh");
 	});
 });
 

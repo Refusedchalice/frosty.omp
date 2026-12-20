@@ -1,7 +1,7 @@
 /** Maps omp's per-step transcript onto one stateful agy turn. */
-import { prompt, stableStringifyJson } from "@oh-my-pi/pi-utils";
+import { isRecord, prompt, stableStringifyJson } from "@oh-my-pi/pi-utils";
 import type { ContentBlock } from "@oh-my-pi/pi-utils/acp";
-import { matchesShakenText } from "@oh-my-pi/pi-utils/shake-text";
+import { matchesShakenText, matchesShakenValueText } from "@oh-my-pi/pi-utils/shake-text";
 import * as AIError from "../../error";
 import { PROVIDER_IMAGE_OMISSION_TEXT, parseProviderImageOmission } from "../../images/shared";
 import type {
@@ -56,12 +56,26 @@ export type TurnPlan =
 	  }
 	| { kind: "fresh"; replay: Message[] };
 
+/** Resolves recorded per-message ledger entries for an on-disk checkpoint so `restore` tolerates local elisions (#22790). */
+export type CheckpointLedgerResolver = (conversationId: string, digest: string) => readonly LedgerEntry[] | undefined;
+
+/** True when every message in `messages` still holds against the recorded `entries` (tolerating local prune/shake). */
+export function prefixHolds(entries: readonly LedgerEntry[], messages: readonly Message[]): boolean {
+	if (entries.length !== messages.length) return false;
+	const collapsedIds = collapsedToolCallIds(messages);
+	return entries.every((entry, index) => holds(entry, messages[index]!, collapsedIds));
+}
+
 /** Reuse only a visible prefix the live conversation holds; otherwise fork a recorded turn end or reseed. */
-export function planTurn(messages: readonly Message[], ledger: Ledger | undefined): TurnPlan {
+export function planTurn(
+	messages: readonly Message[],
+	ledger: Ledger | undefined,
+	resolveCheckpointEntries?: CheckpointLedgerResolver,
+): TurnPlan {
 	if (
 		ledger &&
 		messages.length > ledger.entries.length &&
-		ledger.entries.every((entry, index) => holds(entry, messages[index]!))
+		prefixHolds(ledger.entries, messages.slice(0, ledger.entries.length))
 	) {
 		const tail = messages.slice(ledger.entries.length);
 		const first = tail[0];
@@ -81,7 +95,13 @@ export function planTurn(messages: readonly Message[], ledger: Ledger | undefine
 		if (message?.role !== "assistant") continue;
 		const payload = message.providerPayload;
 		if (payload?.type !== "antigravityCli" || !payload.checkpoint) continue;
-		if (transcriptDigest(messages.slice(0, index + 1)) !== payload.digest) continue;
+		const prefix = messages.slice(0, index + 1);
+		let matched = transcriptDigest(prefix) === payload.digest;
+		if (!matched && resolveCheckpointEntries) {
+			const recorded = resolveCheckpointEntries(payload.conversationId, payload.digest);
+			if (recorded) matched = prefixHolds(recorded, prefix);
+		}
+		if (!matched) continue;
 		return {
 			kind: "restore",
 			conversationId: payload.conversationId,
@@ -134,25 +154,38 @@ export function ledgerEntries(messages: readonly Message[]): LedgerEntry[] {
 	}));
 }
 
+/** Tool call IDs whose paired toolResult in `messages` was collapsed into a stub by `/shake` (`toolExchange`). */
+function collapsedToolCallIds(messages: readonly Message[]): ReadonlySet<string> {
+	const ids = new Set<string>();
+	for (const message of messages) {
+		if (message.role === "toolResult" && message.collapsedStub === true) ids.add(message.toolCallId);
+	}
+	return ids;
+}
+
 /** Local elisions keep the live conversation intact only when agy still holds the retained content. */
-function holds(entry: LedgerEntry, message: Message): boolean {
+function holds(entry: LedgerEntry, message: Message, collapsedIds: ReadonlySet<string>): boolean {
 	if (entry.role !== message.role) return false;
 	if (message.role === "toolResult") {
 		const result = entry.toolResult;
 		if (!result || message.toolCallId !== result.id) return false;
-		if (message.prunedAt !== undefined) return true;
+		if (message.prunedAt !== undefined || message.collapsedStub === true) return true;
 		if (message.toolName !== result.name || message.isError !== result.isError) return false;
 	}
 	if (entry.digest === transcriptDigest([message])) return true;
 	if (!entry.parts) return false;
 	const parts = ledgerParts(message);
 	const allowTextElision = message.role !== "toolResult";
-	if (matchesParts(parts, entry.parts, { allowTextElision }) === 0) return true;
+	if (matchesParts(parts, entry.parts, { allowTextElision, collapsedIds }) === 0) return true;
 	if (!entry.parts.some(part => part.type === "image")) return false;
 
 	const prior = imageOmissions(entry.parts);
 	const current = imageOmissions(parts);
-	const dropped = matchesParts(current.parts, prior.parts, { allowTextElision, allowImageOmission: true });
+	const dropped = matchesParts(current.parts, prior.parts, {
+		allowTextElision,
+		allowImageOmission: true,
+		collapsedIds,
+	});
 	if (dropped === undefined || dropped === 0) return false;
 	if (current.omitted === "all") return !current.parts.some(part => part.type === "image");
 	return typeof prior.omitted === "number" && current.omitted === prior.omitted + dropped;
@@ -388,11 +421,56 @@ function imageOmissions(parts: LedgerPart[]): { parts: LedgerPart[]; omitted: nu
 	return { parts: start === 0 && end === parts.length ? parts : parts.slice(start, end), omitted };
 }
 
+function matchesShakenArgValue(original: unknown, candidate: unknown): boolean {
+	if (Object.is(original, candidate)) return true;
+	if (typeof original === "string" && typeof candidate === "string") {
+		return matchesShakenValueText(original, candidate);
+	}
+	if (Array.isArray(original) && Array.isArray(candidate)) {
+		return (
+			original.length === candidate.length &&
+			original.every((item, index) => matchesShakenArgValue(item, candidate[index]))
+		);
+	}
+	if (isRecord(original) && isRecord(candidate)) {
+		const origKeys = Object.keys(original);
+		const candKeys = Object.keys(candidate);
+		if (origKeys.length !== candKeys.length) return false;
+		return origKeys.every(
+			key => Object.hasOwn(candidate, key) && matchesShakenArgValue(original[key], candidate[key]),
+		);
+	}
+	return false;
+}
+
+/** Match a `toolCall` whose arguments were elided by `/shake` (`toolExchange` stub or `toolCallArg` placeholder) (#22790). */
+function matchesShakenToolCall(priorValue: string, currentValue: string, collapsedIds: ReadonlySet<string>): boolean {
+	let prior: unknown;
+	let current: unknown;
+	try {
+		prior = JSON.parse(priorValue);
+		current = JSON.parse(currentValue);
+	} catch {
+		return false;
+	}
+	if (!isRecord(prior) || !isRecord(current)) return false;
+	if (typeof prior.id !== "string" || prior.id !== current.id) return false;
+	if (typeof prior.name !== "string" || prior.name !== current.name) return false;
+	if (collapsedIds.has(current.id) && isRecord(current.arguments) && Object.keys(current.arguments).length === 0) {
+		return true;
+	}
+	return matchesShakenArgValue(prior.arguments, current.arguments);
+}
+
 /** Match retained parts in order; an image may disappear only when accompanied by a clamp marker. */
 function matchesParts(
 	candidate: readonly LedgerPart[],
 	original: readonly LedgerPart[],
-	{ allowTextElision, allowImageOmission }: { allowTextElision: boolean; allowImageOmission?: boolean },
+	{
+		allowTextElision,
+		allowImageOmission,
+		collapsedIds,
+	}: { allowTextElision: boolean; allowImageOmission?: boolean; collapsedIds: ReadonlySet<string> },
 ): number | undefined {
 	const dropThinking = !candidate.some(part => part.type === "thinking");
 	let cursor = 0;
@@ -402,6 +480,11 @@ function matchesParts(
 		if (prior.type === "text") {
 			if (current?.type !== "text") return undefined;
 			if (current.text !== prior.text && (!allowTextElision || !matchesShakenText(prior.text, current.text))) {
+				return undefined;
+			}
+		} else if (prior.type === "toolCall") {
+			if (current?.type !== "toolCall") return undefined;
+			if (current.value !== prior.value && !matchesShakenToolCall(prior.value, current.value, collapsedIds)) {
 				return undefined;
 			}
 		} else if (current?.type !== prior.type || current.value !== prior.value) {

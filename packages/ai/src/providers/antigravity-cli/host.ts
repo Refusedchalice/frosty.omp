@@ -41,6 +41,7 @@ import {
 	deleteConversation,
 	forkConversation,
 	locateConversation,
+	readCheckpointEntries,
 	readConversationCheckpoint,
 	readLedger,
 } from "./conversation-store";
@@ -371,10 +372,14 @@ export class AgyHost implements ProviderSessionState {
 			const processMoves = !agy || agy.toolsKey !== toolsKey || agy.cwd !== cwd;
 			const credentialChanged = agy?.credentialVersion !== options.credentialVersion;
 			const reattached = !this.#ledger && this.#reattach(context.messages);
-			let plan = planTurn(context.messages, this.#ledger);
+			const resolveCheckpointEntries = (conversationId: string, digest: string) => {
+				const from = locateConversation(this.#geminiDir, conversationId);
+				return from ? readCheckpointEntries(from, conversationId, digest) : undefined;
+			};
+			let plan = planTurn(context.messages, this.#ledger, resolveCheckpointEntries);
 			if (reattached && plan.kind === "resume") {
 				// A failed prompt may have left its input in the store; a checkpoint at the ledger's end rewinds it exactly.
-				const exact = planTurn(context.messages, undefined);
+				const exact = planTurn(context.messages, undefined, resolveCheckpointEntries);
 				if (exact.kind === "restore" && exact.replay.length === plan.input.length + (plan.toolResult ? 1 : 0)) {
 					plan = exact;
 				}
@@ -391,7 +396,7 @@ export class AgyHost implements ProviderSessionState {
 				plan.kind === "resume" &&
 				(!this.#conversation || parkedTurnMoves || (plan.toolResult && !this.#pending && this.#conversation.loaded))
 			) {
-				plan = planTurn(context.messages, undefined);
+				plan = planTurn(context.messages, undefined, resolveCheckpointEntries);
 			}
 			// Validate pre-send replay limits before abandoning the live turn or touching #process/#ledger (#22791).
 			let replay = plan.kind === "resume" ? undefined : buildReplayPreSend(plan.replay);
@@ -1184,7 +1189,12 @@ export class AgyHost implements ProviderSessionState {
 		let checkpoint: AntigravityCliCheckpoint | undefined;
 		if (response.stopReason === "end_turn") {
 			try {
-				checkpoint = readConversationCheckpoint(this.#geminiDir, turn.conversationId, digest);
+				checkpoint = readConversationCheckpoint(
+					this.#geminiDir,
+					turn.conversationId,
+					digest,
+					ledgerEntries(transcript),
+				);
 			} catch {
 				logger.debug("Antigravity CLI has no durable turn checkpoint; live continuation remains available");
 			}
