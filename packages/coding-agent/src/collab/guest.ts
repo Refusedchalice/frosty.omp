@@ -34,6 +34,8 @@ import type { SessionEntry } from "../session/session-entries";
 import { mintSessionId, SessionManager } from "../session/session-manager";
 import { FileSessionStorage } from "../session/session-storage";
 import { shouldDisableReasoning, toReasoningEffort } from "../thinking/levels";
+import type { TodoPhase } from "../tools/details/todo";
+import { canonicalTodoPhases, getLatestTodoPhasesFromEntries } from "../tools/todo";
 import { emitSubagentFrame } from "../utils/event-bus";
 import { GuestLifecycleEmitter } from "../extensibility/extensions/lifecycle-mirror";
 import { setSessionTerminalTitle } from "../utils/title-generator";
@@ -676,12 +678,20 @@ export class CollabGuestLink {
 		}
 	}
 
+	#applyReplicatedTodos(phases: TodoPhase[]): void {
+		this.#ctx.session.setTodoPhases?.(phases);
+		if (this.#ctx.viewSession === undefined || this.#ctx.viewSession === this.#ctx.session) {
+			this.#ctx.setTodos?.(phases);
+		}
+	}
+
 	#applyFrame(frame: CollabFrame): void {
 		switch (frame.t) {
 			case "entry": {
 				// Entries are never rendered directly — rendering is events-only
 				// (prevents double-render). They keep the replica file, the agent's
 				// message array (/dump, context estimates), and todos current.
+				const previousLeafId = this.#ctx.sessionManager.getLeafId?.() ?? null;
 				this.#ctx.sessionManager.ingestReplicatedEntry(frame.entry);
 				if (frame.entry.type === "message") {
 					this.#ctx.session.agent.replaceMessages([...this.#ctx.session.messages, frame.entry.message]);
@@ -693,6 +703,15 @@ export class CollabGuestLink {
 					// exactly as the host does after appendCompaction/branchWithSummary
 					// (session-maintenance.ts, agent-session.ts).
 					this.#ctx.session.agent.replaceMessages(this.#ctx.session.buildDisplaySessionContext().messages);
+				}
+				const replicatedTodos = canonicalTodoPhases(frame.entry);
+				if (replicatedTodos !== undefined) {
+					this.#applyReplicatedTodos(replicatedTodos);
+				} else if (
+					frame.entry.type === "branch_summary" ||
+					(previousLeafId !== null && frame.entry.parentId !== previousLeafId)
+				) {
+					this.#applyReplicatedTodos(getLatestTodoPhasesFromEntries(this.#ctx.sessionManager.getBranch()));
 				}
 				break;
 			}

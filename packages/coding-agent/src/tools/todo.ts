@@ -189,7 +189,7 @@ function withoutBlocked(phases: TodoPhase[]): TodoPhase[] {
 	}));
 }
 
-function canonicalTodoPhases(entry: SessionEntry): TodoPhase[] | undefined {
+export function canonicalTodoPhases(entry: SessionEntry): TodoPhase[] | undefined {
 	if (entry.type === "custom" && entry.customType === USER_TODO_EDIT_CUSTOM_TYPE) {
 		const phases = (entry.data as { phases?: unknown } | undefined)?.phases;
 		return Array.isArray(phases) ? withoutBlocked(phases as TodoPhase[]) : undefined;
