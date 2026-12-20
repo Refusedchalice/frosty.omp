@@ -493,4 +493,68 @@ describe("session exit diagnostics", () => {
 			expect(createInterruptedTurnAbortMessage(sm.getBranch())).toBeUndefined();
 		}
 	});
+
+	it("restores proc:// records for bash & background jobs and eval-launched bash jobs (#23566)", async () => {
+		const sm = turn();
+		sm.appendMessage({
+			...toolResult("toolu_amp", "bash", "started &"),
+			details: {
+				backgroundJobs: [{ id: "sleep-amp", token: 1, label: "sleep 15", observeOnly: false, streams: true }],
+			},
+		});
+		sm.appendMessage({
+			...toolResult("toolu_eval", "eval", "eval launched jobs"),
+			details: {
+				cells: [
+					{
+						statusEvents: [
+							{
+								op: "run",
+								cmd: "sleep 14 &",
+								code: 0,
+								backgroundJobs: [
+									{ id: "sleep-eval-sh", token: 2, label: "sleep 14", observeOnly: false, streams: true },
+								],
+							},
+							{
+								op: "run",
+								cmd: "sleep 13",
+								async: { type: "bash", jobId: "sleep-eval-tool", state: "running" },
+							},
+							{
+								op: "run",
+								cmd: "printf done",
+								async: { type: "bash", jobId: "done-eval-tool", state: "running" },
+							},
+						],
+					},
+				],
+			},
+		});
+		sm.appendMessage({
+			...toolResult("toolu_root", "bash", "auto-backgrounded"),
+			details: { async: { type: "bash", jobId: "sleep-root", state: "running" } },
+		});
+		// Settled async-result clears that job while unfinished ones stay restored.
+		sm.appendCustomMessageEntry("async-result", "done", false, { jobId: "done-eval-tool" });
+
+		const manager = new AsyncJobManager({});
+		try {
+			restoreTerminatedBashJobs(sm.getBranch(), manager, "main");
+			for (const [id, expectedLabel] of [
+				["sleep-amp", "sleep 15"],
+				["sleep-eval-sh", "sleep 14"],
+				["sleep-eval-tool", "sleep 13"],
+				["sleep-root", "sleep-root"],
+			] as const) {
+				const job = manager.getJob(id);
+				expect(job?.status).toBe("failed");
+				expect(job?.label).toBe(expectedLabel);
+				expect(job?.errorText).toContain("outcome is unknown");
+			}
+			expect(manager.getJob("done-eval-tool")).toBeUndefined();
+		} finally {
+			await manager.dispose();
+		}
+	});
 });

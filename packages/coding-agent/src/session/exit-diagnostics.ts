@@ -625,6 +625,33 @@ function forgetSettledJobDetails(details: unknown, running: Map<string, Interrup
 	forgetSettledJob(details.proc.job, running);
 }
 
+function trackAsyncBashJob(
+	asyncValue: unknown,
+	fallbackLabel: string | undefined,
+	running: Map<string, InterruptedBashJob>,
+): void {
+	if (!isObject(asyncValue)) return;
+	if (asyncValue.type === "bash" && typeof asyncValue.jobId === "string") {
+		if (asyncValue.state === "running") {
+			running.set(asyncValue.jobId, {
+				id: asyncValue.jobId,
+				label: fallbackLabel && fallbackLabel.length > 0 ? fallbackLabel : asyncValue.jobId,
+			});
+		} else if (isSettledJobStatus(asyncValue.state)) {
+			running.delete(asyncValue.jobId);
+		}
+	}
+}
+
+function trackBackgroundJobs(jobs: unknown, running: Map<string, InterruptedBashJob>): void {
+	if (!Array.isArray(jobs)) return;
+	for (const job of jobs) {
+		if (!isObject(job) || typeof job.id !== "string" || job.id.length === 0) continue;
+		const label = typeof job.label === "string" && job.label.length > 0 ? job.label : job.id;
+		running.set(job.id, { id: job.id, label });
+	}
+}
+
 /**
  * Recreate terminal rows for background bash jobs the previous process left
  * without a persisted outcome. Leaving these ids absent makes a replayed `wait`
@@ -663,16 +690,17 @@ export function restoreTerminatedBashJobs(
 		}
 		if (message.role === "toolResult") {
 			const details = message.details;
-			if (message.toolName === "bash" && isObject(details) && isObject(details.async)) {
-				const async = details.async;
-				if (async.type === "bash" && typeof async.jobId === "string") {
-					if (async.state === "running") {
-						running.set(async.jobId, {
-							id: async.jobId,
-							label: commands.get(message.toolCallId) ?? async.jobId,
-						});
-					} else if (isSettledJobStatus(async.state)) {
-						running.delete(async.jobId);
+			if (message.toolName === "bash" && isObject(details)) {
+				trackAsyncBashJob(details.async, commands.get(message.toolCallId), running);
+				trackBackgroundJobs(details.backgroundJobs, running);
+			} else if (message.toolName === "eval" && isObject(details) && Array.isArray(details.cells)) {
+				for (const cell of details.cells) {
+					if (!isObject(cell) || !Array.isArray(cell.statusEvents)) continue;
+					for (const event of cell.statusEvents) {
+						if (!isObject(event)) continue;
+						const cmdLabel = typeof event.cmd === "string" ? formatAsyncJobLabel(event.cmd) : undefined;
+						trackAsyncBashJob(event.async, cmdLabel, running);
+						trackBackgroundJobs(event.backgroundJobs, running);
 					}
 				}
 			}

@@ -193,6 +193,7 @@ export async function runEvalShell(args: unknown, options: EvalShellBridgeOption
 			output: output.slice(0, 500),
 			hasError: true,
 			error: "timed out",
+			...(result.backgroundJobs?.length ? { backgroundJobs: result.backgroundJobs } : {}),
 		});
 		return { output, timedOut: true };
 	}
@@ -207,6 +208,7 @@ export async function runEvalShell(args: unknown, options: EvalShellBridgeOption
 		code: result.exitCode,
 		output: output.slice(0, 500),
 		...(promoted && { shellJobNotice: promoted }),
+		...(result.backgroundJobs?.length ? { backgroundJobs: result.backgroundJobs } : {}),
 	});
 	return { output, exitCode: result.exitCode };
 }

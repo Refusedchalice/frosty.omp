@@ -151,6 +151,10 @@ const summarizeToolResult: StatusSummarizer = (name, args, result, text, hasErro
 				cmd: record.command,
 				code: typeof details.exitCode === "number" ? details.exitCode : undefined,
 				output: text.slice(0, 500),
+				...(isRecord(details.async) ? { async: details.async } : {}),
+				...(Array.isArray(details.backgroundJobs) && details.backgroundJobs.length > 0
+					? { backgroundJobs: details.backgroundJobs }
+					: {}),
 			});
 		case "todo":
 			return withError({ op: "todo", chars: text.length, committed: committedTodoPhases(result) !== undefined });
