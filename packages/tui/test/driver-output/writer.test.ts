@@ -367,4 +367,22 @@ describe("synchronized shifting and fullscreen DECSTBM", () => {
 		expect(vt.screen()[2]).toBe("line-3");
 		expect(vt.screen()[6]).toBe("line-7");
 	});
+
+	it("emits no bytes on unchanged fullscreen frames when the cursor has not moved (#23001)", () => {
+		const vt = new Vt({ columns: 30, rows: 6, sync: true });
+		const rows = ["line 0", "", "", "", "", "prompt> "];
+		vt.present({ viewport: [], fullscreen: rows, cursor: { row: 5, col: 8 } });
+		const mark = vt.writes.length;
+
+		// Re-presenting an identical fullscreen frame with the same visible cursor writes nothing.
+		vt.present({ viewport: [], fullscreen: rows, cursor: { row: 5, col: 8 } });
+		expect(vt.since(mark)).toBe("");
+
+		// Moving the cursor still emits positioning, and repeating that position stays silent.
+		vt.present({ viewport: [], fullscreen: rows, cursor: { row: 5, col: 4 } });
+		expect(vt.since(mark)).toContain("\x1b[6;5H");
+		const afterMove = vt.writes.length;
+		vt.present({ viewport: [], fullscreen: rows, cursor: { row: 5, col: 4 } });
+		expect(vt.since(afterMove)).toBe("");
+	});
 });

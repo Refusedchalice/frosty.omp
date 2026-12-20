@@ -224,4 +224,12 @@ describe("fullscreen transcript pointer", () => {
 		mouse("release", 0, 5);
 		expect(copied).toEqual(["HiZ"]);
 	});
+
+	it("does not trigger idle fullscreen renders on focus-out or focus-in (#23001)", () => {
+		mount(many);
+		const renderSpy = vi.spyOn(term.backend, "requestRender");
+		term.backend.dispatch({ type: "focus", focused: false });
+		term.backend.dispatch({ type: "focus", focused: true });
+		expect(renderSpy).not.toHaveBeenCalled();
+	});
 });

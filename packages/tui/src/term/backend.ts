@@ -1825,6 +1825,9 @@ export class TermBackend {
 	}
 
 	#onInput(event: InputEvent): void {
+		// Focus events update pointer state in #routeInput (which calls clearHover when needed);
+		// an idle focus-out/focus-in must not force an unnecessary render (#23001).
+		if (event.type === "focus") return;
 		batch(() => {
 			switch (event.type) {
 				case "key":

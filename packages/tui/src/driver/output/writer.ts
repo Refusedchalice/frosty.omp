@@ -304,6 +304,9 @@ export class FrameWriter {
 	#fullscreen = false;
 	/** Rows on the alternate screen, null to repaint all. */
 	#altShown: string[] | null = null;
+	/** Cursor row/column last parked on the alternate screen (-1: unknown). */
+	#altCursorRow = -1;
+	#altCursorCol = -1;
 	/** Deletes for direct Kitty bands on alt. Resizing invalidates row diffs but need not discard placements. */
 	#altPlacements?: Set<string>;
 	#altAnchors = false;
@@ -412,6 +415,8 @@ export class FrameWriter {
 		this.#alt = false;
 		this.#fullscreen = false;
 		this.#altShown = null;
+		this.#altCursorRow = -1;
+		this.#altCursorCol = -1;
 		this.#altShownGraphics = false;
 		this.#altNormalized.clear();
 		this.#altNormalizedWidth = 0;
@@ -506,7 +511,11 @@ export class FrameWriter {
 		// The replay this asks for supersedes any fill.
 		this.#fill = undefined;
 		this.#refill = undefined;
-		if (this.#alt) this.#altShown = null;
+		if (this.#alt) {
+			this.#altShown = null;
+			this.#altCursorRow = -1;
+			this.#altCursorCol = -1;
+		}
 		if (this.#alt && this.#fullscreen && !this.#inlineWritten) {
 			// Only fullscreen frames so far: the normal screen holds nothing of ours to clear or replay.
 			this.#options.onInvalidate?.("repaint");
@@ -527,7 +536,11 @@ export class FrameWriter {
 		this.#columns = columns;
 		this.#rows = rows;
 		if (!this.#started) return;
-		if (this.#alt) this.#altShown = null;
+		if (this.#alt) {
+			this.#altShown = null;
+			this.#altCursorRow = -1;
+			this.#altCursorCol = -1;
+		}
 		if (this.#expectEcho && !this.#resize && columns === before.columns && Math.abs(rows - before.rows) === 1) {
 			// Warp's echo of our own alternate-screen toggle: nothing reflowed.
 			this.#expectEcho = false;
@@ -1230,6 +1243,8 @@ export class FrameWriter {
 		this.#altPlacements = undefined;
 		this.#alt = true;
 		this.#altShown = null;
+		this.#altCursorRow = -1;
+		this.#altCursorCol = -1;
 		this.#altShownGraphics = false;
 		this.#altNormalized.clear();
 		this.#altNormalizedWidth = 0;
@@ -1245,6 +1260,8 @@ export class FrameWriter {
 		this.#alt = false;
 		this.#fullscreen = false;
 		this.#altShown = null;
+		this.#altCursorRow = -1;
+		this.#altCursorCol = -1;
 		this.#altShownGraphics = false;
 		this.#altNormalized.clear();
 		this.#altNormalizedWidth = 0;
@@ -1342,7 +1359,20 @@ export class FrameWriter {
 		}
 		this.#altShown = next;
 		const show = cursor !== null && cursor.row >= 0 && cursor.row < height;
-		const park = show ? position(cursor.row, Math.min(cursor.col, width - 1)) : body ? position(height - 1, 0) : "";
+		let park = "";
+		if (show) {
+			const col = Math.min(Math.max(0, cursor.col), width - 1);
+			const moved = cursor.row !== this.#altCursorRow || col !== this.#altCursorCol;
+			// Only emit cursor-positioning sequences when the screen changed or the cursor moved,
+			// so idle fullscreen repaints emit zero bytes and do not trip tmux activity flags (#23001).
+			if (body || lead || moved) park = position(cursor.row, col);
+			this.#altCursorRow = cursor.row;
+			this.#altCursorCol = col;
+		} else if (body) {
+			park = position(height - 1, 0);
+			this.#altCursorRow = height - 1;
+			this.#altCursorCol = 0;
+		}
 		this.#write(body, park, show, lead, next);
 	}
 
