@@ -214,4 +214,20 @@ export const observed = cfgAutolearnEnabled.id;`,
 		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
 		expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
 	});
+
+	it("registers ./goals and ./goals/guided-interview in the bundled registry (issue #22268)", async () => {
+		const key = "@oh-my-pi/pi-coding-agent/goals/guided-interview";
+		const entry = bundledEntries.find(candidate => candidate.key === key);
+		if (!entry) throw new Error("Goals guided-interview import is missing from the bundled registry");
+		expect(bundledModuleKeys.has("@oh-my-pi/pi-coding-agent/goals")).toBe(true);
+
+		const observed = await runRegistryProbe(
+			[entry],
+			`const { renderGuidedGoalInterview } = await BUNDLED_PI_MODULE_LOADERS[${JSON.stringify(key)}]();
+export const observed = typeof renderGuidedGoalInterview;`,
+		);
+		expect(observed).toBe("function");
+		const overrides = __buildLegacyPiPackageRootOverrides(true, bundledModuleKeys);
+		expect(overrides[key]).toBe(`omp-legacy-pi-bundled:${key}`);
+	});
 });

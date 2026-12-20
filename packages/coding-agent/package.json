@@ -304,6 +304,14 @@
 			"types": "./src/ghidra/*.ts",
 			"import": "./src/ghidra/*.ts"
 		},
+		"./goals": {
+			"types": "./src/goals/index.ts",
+			"import": "./src/goals/index.ts"
+		},
+		"./goals/*": {
+			"types": "./src/goals/*.ts",
+			"import": "./src/goals/*.ts"
+		},
 		"./binja": {
 			"types": "./src/binja/index.ts",
 			"import": "./src/binja/index.ts"
