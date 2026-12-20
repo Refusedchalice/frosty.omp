@@ -1961,8 +1961,11 @@ export class EventController {
 				isUserInvokedSkillPrompt(event.message)
 			) {
 				// The optimistic `/skill:` row painted at submit time (issue #8895):
-				// swap it for the canonical message instead of appending a duplicate.
+				// swap it for the canonical message instead of appending a duplicate,
+				// and remount the pending reply below it (#22861).
 				this.ctx.reconcileOptimisticSkillMessage(event.message);
+				this.#closeOpenWait();
+				this.#repositionPendingReply();
 			} else if (taskJobToast) {
 				// Native: the task call's `agent` nodes already settled in place
 				// (its terminal async update); the agent's receipt (with the tray), else

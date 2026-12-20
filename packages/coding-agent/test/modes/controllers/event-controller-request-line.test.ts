@@ -8,6 +8,7 @@ import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { EventController } from "@oh-my-pi/pi-coding-agent/modes/controllers/event-controller";
 import type { AssistantView } from "@oh-my-pi/pi-coding-agent/modes/types";
 import { RequestMonitor } from "@oh-my-pi/pi-coding-agent/session/request-trace";
+import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { createInteractiveModeContext } from "../../helpers/interactive-mode-context";
 import { assistantMessage, useControllerEnv } from "../../helpers/ucodingagen14";
 
@@ -128,6 +129,47 @@ describe("EventController pending replies", () => {
 
 		expect(remove).not.toHaveBeenCalled();
 		expect(views).toHaveLength(1);
+	});
+
+	it("keeps a pending reply below a reconciled optimistic /skill: message (#22861)", async () => {
+		const { requests, ctx, controller, views, remove, settle } = await fixture();
+		const skillMessage = {
+			role: "custom" as const,
+			customType: SKILL_PROMPT_MESSAGE_TYPE,
+			content: "run skill",
+			display: true,
+			attribution: "user" as const,
+			timestamp: Date.now(),
+		};
+		const optimisticBlock = ctx.present(() => null, { live: true });
+		let canonicalBlock: typeof optimisticBlock | undefined;
+		ctx.optimisticSkillMessagePending = true;
+		const reconcile = vi.fn(() => {
+			ctx.optimisticSkillMessagePending = false;
+			ctx.shell.transcript.remove(optimisticBlock);
+			canonicalBlock = ctx.present(() => null);
+		});
+		ctx.reconcileOptimisticSkillMessage = reconcile;
+
+		const trace = requests.begin(model);
+		await settle();
+		expect(views).toHaveLength(1);
+
+		await controller.handleEvent({ type: "message_start", message: skillMessage });
+
+		expect(reconcile).toHaveBeenCalledWith(skillMessage);
+		expect(remove).toHaveBeenCalledWith(views[0]!.block);
+		expect(views).toHaveLength(2);
+		expect(views[1]!.request.peek()).toBe(trace);
+
+		const transcriptBlocks = ctx.shell.transcript.blocks();
+		expect(canonicalBlock).toBeDefined();
+		expect(transcriptBlocks.indexOf(canonicalBlock!)).toBeGreaterThanOrEqual(0);
+		expect(transcriptBlocks.indexOf(canonicalBlock!)).toBeLessThan(transcriptBlocks.indexOf(views[1]!.block));
+
+		await controller.handleEvent({ type: "message_start", message: assistantMessage([]) });
+		expect(views).toHaveLength(2);
+		expect(ctx.streaming).toBe(views[1]);
 	});
 
 	it("keeps a pending reply below a fileMention whose event arrived after the request went out", async () => {
