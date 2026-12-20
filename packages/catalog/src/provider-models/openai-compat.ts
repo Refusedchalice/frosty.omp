@@ -2263,6 +2263,11 @@ function openCodeModelManagerOptions(
 								supportsTools: false,
 							};
 						}
+						// Drop non-chat roster rows (video, image, speech, transcription, embedding, realtime);
+						// untyped rows continue to register as chat models (#23523).
+						if (typeof entry.type === "string" && entry.type.length > 0 && entry.type !== "chat") {
+							return null;
+						}
 						const api = resolveApi(defaults.id, defaults.api);
 						const baseUrl = openCodeBaseUrlForApi(api, basePath);
 						const lineage = museSparkLineageSpec(defaults.id);

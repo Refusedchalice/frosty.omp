@@ -1021,3 +1021,37 @@ test("mergePreviousSnapshotModels drops retired and complete-seed providers' row
 	);
 	expect(merged.map(model => `${model.provider}/${model.id}`)).toEqual(["fixture-provider/kept-fallback-model"]);
 });
+
+test("OpenCode Zen/Go discovery drops non-chat roster rows while keeping chat, decision, and untyped rows (#23523)", async () => {
+	const roster = {
+		data: [
+			{ id: "chat-model", type: "chat" },
+			{ id: "untyped-model" },
+			{ id: "judge-model", type: "decision" },
+			{ id: "veo-3.1", type: "video" },
+			{ id: "gpt-image-2.5", type: "image" },
+			{ id: "kokoro-82m", type: "speech" },
+			{ id: "gpt-transcribe", type: "transcription" },
+			{ id: "embed-v1", type: "embedding" },
+			{ id: "realtime-v1", type: "realtime" },
+		],
+	};
+	const mockFetch = (async () =>
+		new Response(JSON.stringify(roster), {
+			status: 200,
+			headers: { "content-type": "application/json" },
+		})) as unknown as typeof fetch;
+
+	for (const factory of [opencodeZenModelManagerOptions, opencodeGoModelManagerOptions]) {
+		const opts = factory({ apiKey: "test-key", fetch: mockFetch });
+		const discovered = await opts.fetchDynamicModels!();
+		expect(discovered).not.toBeNull();
+		const byId = new Map(discovered!.map(m => [m.id, m]));
+		expect(byId.has("chat-model")).toBe(true);
+		expect(byId.has("untyped-model")).toBe(true);
+		expect(byId.get("judge-model")?.kind).toBe("judge");
+		for (const dropped of ["veo-3.1", "gpt-image-2.5", "kokoro-82m", "gpt-transcribe", "embed-v1", "realtime-v1"]) {
+			expect(byId.has(dropped)).toBe(false);
+		}
+	}
+});
