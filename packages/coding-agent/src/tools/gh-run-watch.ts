@@ -181,7 +181,10 @@ export function getRunOutcome(value: string | undefined): "success" | "failure" 
 }
 
 export function getRunSnapshotOutcome(run: GhRunSnapshot): "success" | "failure" | "pending" {
-	if (run.status !== "completed") {
+	if (run.jobs.some(isFailedJob)) {
+		return "failure";
+	}
+	if (run.status !== "completed" || run.jobs.some(isPendingJob)) {
 		return "pending";
 	}
 
@@ -220,6 +223,11 @@ export function getRunCollectionSignature(runs: GhRunSnapshot[]): string {
 
 export function isFailedJob(job: GhRunJobSnapshot): boolean {
 	return job.conclusion !== undefined && JOB_FAILURE_CONCLUSIONS.has(job.conclusion);
+}
+
+/** True when a job's reported status is non-terminal (e.g. `in_progress`, `queued`, `waiting`). */
+export function isPendingJob(job: GhRunJobSnapshot): boolean {
+	return job.status !== undefined && job.status !== "completed";
 }
 
 export const GH_RATE_LIMIT_ERROR_PATTERN = /rate limit|HTTP 429|abuse detection/i;
@@ -347,6 +355,7 @@ export function formatRunWatchSnapshot(
 	includeOutcome: boolean = false,
 ): string {
 	const failedJobs = run.jobs.filter(isFailedJob);
+	const hasPendingJobs = run.jobs.some(isPendingJob);
 	const lines: string[] = [`# Watching GitHub Actions Run #${run.id}`, ""];
 	pushLine(lines, "Repository", repo);
 	pushLine(lines, "Workflow", run.workflowName ?? undefined);
@@ -370,7 +379,13 @@ export function formatRunWatchSnapshot(
 
 	if (includeOutcome) {
 		lines.push("");
-		lines.push(failedJobs.length > 0 ? "Failures detected." : "All jobs passed.");
+		lines.push(
+			failedJobs.length > 0
+				? "Failures detected."
+				: hasPendingJobs
+					? "Jobs are still in progress."
+					: "All jobs passed.",
+		);
 	}
 
 	return lines.join("\n").trim();
@@ -384,6 +399,7 @@ export function formatRunWatchResult(
 	options?: { mode?: "tail" | "full" },
 ): string {
 	const failedJobs = run.jobs.filter(isFailedJob);
+	const hasPendingJobs = run.jobs.some(isPendingJob);
 	const lines: string[] = [`# GitHub Actions Run #${run.id}`, ""];
 	pushLine(lines, "Repository", repo);
 	pushLine(lines, "Workflow", run.workflowName ?? undefined);
@@ -403,6 +419,9 @@ export function formatRunWatchResult(
 			...renderFailedJobLogs(failedJobLogs, options?.mode === "full" ? { mode: "full" } : { mode: "tail", tail }),
 		);
 		lines.push("Run failed.");
+	} else if (hasPendingJobs) {
+		lines.push("");
+		lines.push("Jobs are still in progress.");
 	} else if (getRunOutcome(run.conclusion) === "success") {
 		lines.push("");
 		lines.push("All jobs passed.");
@@ -423,7 +442,7 @@ export function formatCommitRunWatchSnapshot(
 	note?: string,
 ): string {
 	const failedJobs = runs.flatMap(run => run.jobs.filter(isFailedJob));
-	const completedRuns = runs.filter(run => run.status === "completed").length;
+	const completedRuns = runs.filter(run => run.status === "completed" && !run.jobs.some(isPendingJob)).length;
 	const lines: string[] = [`# Watching GitHub Actions for ${formatShortSha(headSha) ?? headSha}`, ""];
 	pushLine(lines, "Repository", repo);
 	pushLine(lines, "Branch", branch);
@@ -640,7 +659,9 @@ export async function fetchRunsForCommit(
 				let jobs = completed ? completedRunJobsCache?.get(run.id) : undefined;
 				if (!jobs) {
 					jobs = await fetchRunJobs(cwd, repo, run.id, signal);
-					if (completed) completedRunJobsCache?.set(run.id, jobs);
+					// Only cache completed run jobs when every job has settled; a run can
+					// briefly report `status: "completed"` while a job is still `in_progress` (#23565).
+					if (completed && !jobs.some(isPendingJob)) completedRunJobsCache?.set(run.id, jobs);
 				}
 				return normalizeRunSnapshot(run, jobs);
 			}),
@@ -812,7 +833,7 @@ export async function executeRunWatch(
 			});
 
 			let failedJobs = run.jobs.filter(isFailedJob);
-			const runCompleted = run.status === "completed";
+			const runCompleted = run.status === "completed" && !run.jobs.some(isPendingJob);
 
 			if (failedJobs.length > 0) {
 				if (!runCompleted && graceSeconds > 0) {

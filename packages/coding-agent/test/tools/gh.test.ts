@@ -1252,6 +1252,58 @@ process.stdout.write(JSON.stringify(await github.run(process.cwd(), ["--version"
 		},
 	);
 
+	it.each(["run", "commit"] as const)(
+		"keeps polling %s watch when a completed/success run still lists an in_progress job (#23565)",
+		async mode => {
+			mockSchedulerWaitWithClock();
+			const run = runSnapshot("owner/repo", 77, {
+				status: "completed",
+				conclusion: "success",
+				head_sha: "a".repeat(40),
+			});
+			let job: { id: number; name: string; status: string; conclusion: string | null } = {
+				id: 201,
+				name: "Container smoke",
+				status: "in_progress",
+				conclusion: null,
+			};
+			let jobsCalls = 0;
+			vi.spyOn(github, "run").mockImplementation(async (_cwd, args) => {
+				const endpoint = args.find(arg => arg.startsWith("/repos/"));
+				if (endpoint === "/repos/owner/repo/actions/jobs/201/logs") {
+					return { exitCode: 0, stdout: "smoke failed\n", stderr: "" };
+				}
+				let response: unknown;
+				if (endpoint === "/repos/owner/repo/branches/main") response = { commit: { sha: "a".repeat(40) } };
+				else if (endpoint === "/repos/owner/repo/actions/runs/77") response = run;
+				else if (endpoint === "/repos/owner/repo/actions/runs") response = { workflow_runs: [run] };
+				else if (endpoint === "/repos/owner/repo/actions/runs/77/jobs") {
+					jobsCalls += 1;
+					response = { total_count: 1, jobs: [job] };
+				} else throw new Error(`Unexpected gh command: ${args.join(" ")}`);
+				return { exitCode: 0, stdout: JSON.stringify(response), stderr: "" };
+			});
+
+			const result = await ghTool("/tmp/gh-run-watch-pending-job").execute(
+				"watch-pending-job",
+				{ op: "run_watch", repo: "owner/repo", ...(mode === "run" ? { run: "77" } : { branch: "main" }) },
+				undefined,
+				() => {
+					if (job.status === "in_progress") {
+						job = { ...job, status: "completed", conclusion: "failure" };
+					}
+				},
+			);
+
+			const text = textOf(result);
+			expect(jobsCalls).toBeGreaterThanOrEqual(2);
+			expect(text).not.toContain("All jobs passed.");
+			expect(text).not.toContain("All workflow runs for this commit passed.");
+			expect(text).toContain("Container smoke");
+			expect(text).toContain("smoke failed");
+		},
+	);
+
 	describe("run_watch with an explicit `repo`", () => {
 		const targetRepo = "cagedbird043/cxf";
 		const forbidRepoView = () =>
