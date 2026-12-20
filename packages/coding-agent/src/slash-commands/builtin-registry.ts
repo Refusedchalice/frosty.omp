@@ -15,6 +15,7 @@ import {
 	buildEffortInlineHint,
 	buildLocalFileArgumentCompletions,
 	buildMcpArgumentCompletions,
+	buildPrewalkArgumentCompletions,
 	buildReloadArgumentCompletions,
 	buildModelRoleCompletions,
 	buildStaticInlineHint,
@@ -108,6 +109,9 @@ function materializeTuiBuiltinSlashCommand(
 		materialized.getInlineHint = buildCompactInlineHint(subcommands, runtime);
 	} else if (subcommands && runtime && cmd.name === "reload") {
 		materialized.getArgumentCompletions = buildReloadArgumentCompletions(subcommands, runtime);
+		materialized.getInlineHint = buildSubcommandInlineHint(subcommands);
+	} else if (subcommands && runtime && cmd.name === "prewalk") {
+		materialized.getArgumentCompletions = buildPrewalkArgumentCompletions(subcommands, runtime);
 		materialized.getInlineHint = buildSubcommandInlineHint(subcommands);
 	} else if (subcommands) {
 		const options = { optional: cmd.subcommandOptional };

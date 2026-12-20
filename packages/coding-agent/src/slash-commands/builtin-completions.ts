@@ -276,6 +276,80 @@ export function buildModelRoleCompletions(
 	};
 }
 
+/**
+ * getArgumentCompletions for `/prewalk [into] | restart [from] [into] | off` (issue #22960).
+ *
+ * Completes `restart`/`off` and configured model roles (`@plan`, `@smol`, …) for the
+ * single `[into]` selector as well as both `[from]` and `[into]` slots after `restart`,
+ * preventing model-role selectors from falling through to `@`-file-path completion.
+ */
+export function buildPrewalkArgumentCompletions(
+	subcommands: SubcommandDef[],
+	runtime: TuiSlashCommandRuntime,
+): (argumentPrefix: string) => AutocompleteItem[] | null {
+	const genericSubcommands = buildArgumentCompletions(subcommands);
+
+	const completeRoleToken = (prefixBeforeToken: string, token: string): AutocompleteItem[] => {
+		const suffixIndex = token.indexOf(":");
+		const suffix = suffixIndex === -1 ? "" : token.slice(suffixIndex);
+		const rawBase = suffixIndex === -1 ? token : token.slice(0, suffixIndex);
+		const wantsAt = rawBase.startsWith("@");
+		const needle = (wantsAt ? rawBase.slice(1) : rawBase).toLowerCase();
+		const { settings } = runtime.ctx;
+		const matches: AutocompleteItem[] = [];
+		for (const role of new Set([...cfgCycleOrder.get(settings), ...getKnownRoleIds(settings)])) {
+			const configured = settings.getModelRole(role);
+			if (!configured) continue;
+			const alias = formatModelRoleAlias(role);
+			const roleLower = role.toLowerCase();
+			if (needle && !roleLower.includes(needle) && !alias.toLowerCase().includes(rawBase.toLowerCase())) continue;
+			const inserted = wantsAt ? alias : role;
+			matches.push({
+				value: `${prefixBeforeToken}${inserted}${suffix} `,
+				label: inserted,
+				description: configured,
+			});
+		}
+		return matches;
+	};
+
+	return (argumentPrefix: string) => {
+		const firstSpace = argumentPrefix.indexOf(" ");
+		if (firstSpace === -1) {
+			if (argumentPrefix.startsWith("@")) {
+				const roles = completeRoleToken("", argumentPrefix);
+				return roles.length > 0 ? roles : null;
+			}
+			const subs = genericSubcommands(argumentPrefix) ?? [];
+			const roles = argumentPrefix.length > 0 ? completeRoleToken("", argumentPrefix) : [];
+			const combined = [...subs, ...roles];
+			return combined.length > 0 ? combined : null;
+		}
+
+		const verb = argumentPrefix.slice(0, firstSpace);
+		if (verb.toLowerCase() !== "restart") return null;
+
+		const tail = argumentPrefix.slice(firstSpace + 1);
+		const leadingSpaces = tail.length - tail.trimStart().length;
+		const trimmedTail = tail.slice(leadingSpaces);
+		const restSpace = trimmedTail.indexOf(" ");
+
+		if (restSpace === -1) {
+			const prefixBefore = argumentPrefix.slice(0, firstSpace + 1 + leadingSpaces);
+			const roles = completeRoleToken(prefixBefore, trimmedTail);
+			return roles.length > 0 ? roles : null;
+		}
+
+		const afterFrom = trimmedTail.slice(restSpace + 1);
+		const secondLeading = afterFrom.length - afterFrom.trimStart().length;
+		const intoPart = afterFrom.slice(secondLeading);
+		if (intoPart.includes(" ")) return null;
+		const prefixBefore = argumentPrefix.slice(0, firstSpace + 1 + leadingSpaces + restSpace + 1 + secondLeading);
+		const roles = completeRoleToken(prefixBefore, intoPart);
+		return roles.length > 0 ? roles : null;
+	};
+}
+
 /** Trailing path separator: `/` everywhere, `\` too on Windows. */
 const TRAILING_SEPARATOR = process.platform === "win32" ? /[\\/]$/ : /\/$/;
 /** A path whose last segment is `.` or `..` (or a bare `~`) names a directory without listing it. */
