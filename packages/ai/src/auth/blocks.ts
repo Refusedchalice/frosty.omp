@@ -13,6 +13,12 @@ import type { AuthCredential, BlocksApi, StoredCredentialBlock } from "./types";
 /** Default block when no provider reset time is known; used by selectors and rate limits. */
 export const DEFAULT_BLOCK_MS = 60_000;
 /**
+ * Maximum consecutive usage-report heals allowed for one credential/scope within
+ * the healed block's window before suppressing further healing until the active
+ * block expires naturally or an explicit clear/login resets it (#11767).
+ */
+export const MAX_CONSECUTIVE_USAGE_HEALS = 2;
+/**
  * Tolerance when matching a stored block deadline to a partial usage report's reset.
  * The block comes from the 429's reset header (epoch seconds) while `/usage`
  * reports `resets_at` as ISO, so seconds of skew between the two are expected.
@@ -107,6 +113,13 @@ export function credentialBlockScopesForRequest(
  */
 type CredentialBackoff = { until: number; timed: boolean; probeAfter: number; persisted?: boolean };
 
+/** Tracks consecutive usage-report heals for one scope to break 429 -> heal -> 429 loops (#11767). */
+type UsageHealLoopState = {
+	consecutiveHeals: number;
+	windowUntilMs: number;
+	warnedUntilMs?: number;
+};
+
 /**
  * One read of a credential's persisted blocks under a providerKey, keyed by
  * scope (`""` is unscoped). `undefined`: the store has no bulk read, so use
@@ -181,6 +194,8 @@ export class CredentialBlocks implements BlocksApi {
 	readonly #deps: CredentialBlocksDeps;
 	/** Backoff key (provider:type, optionally scoped) -> credential row id -> live in-memory block. */
 	#credentialBackoff: Map<string, Map<number, CredentialBackoff>> = new Map();
+	/** Backoff key (provider:type, optionally scoped) -> credential row id -> consecutive heal tracking (#11767). */
+	#usageHealState: Map<string, Map<number, UsageHealLoopState>> = new Map();
 	/** `provider\0serviceTierBlockScope` -> deadline of a tier refusal against a key with no stored row. */
 	#unstoredKeyRefusals: Map<string, number> = new Map();
 
@@ -245,6 +260,38 @@ export class CredentialBlocks implements BlocksApi {
 		const backoffMap = this.#credentialBackoff.get(backoffKey);
 		backoffMap?.delete(credentialId);
 		if (backoffMap?.size === 0) this.#credentialBackoff.delete(backoffKey);
+	}
+
+	#getUsageHealState(backoffKey: string, credentialId: number, nowMs: number): UsageHealLoopState | undefined {
+		const byCred = this.#usageHealState.get(backoffKey);
+		const state = byCred?.get(credentialId);
+		if (!state) return undefined;
+		if (nowMs >= state.windowUntilMs) {
+			byCred?.delete(credentialId);
+			if (byCred?.size === 0) this.#usageHealState.delete(backoffKey);
+			return undefined;
+		}
+		return state;
+	}
+
+	#clearUsageHealState(backoffKey: string, credentialId: number): void {
+		const byCred = this.#usageHealState.get(backoffKey);
+		byCred?.delete(credentialId);
+		if (byCred?.size === 0) this.#usageHealState.delete(backoffKey);
+	}
+
+	#clearAllUsageHealStateForCredential(credentialId: number, providerKeyPrefix?: string): void {
+		const scopedPrefix = providerKeyPrefix ? `${providerKeyPrefix}\0` : undefined;
+		for (const [key, byCred] of this.#usageHealState) {
+			if (providerKeyPrefix && key !== providerKeyPrefix && !key.startsWith(scopedPrefix!)) continue;
+			byCred.delete(credentialId);
+			if (byCred.size === 0) this.#usageHealState.delete(key);
+		}
+	}
+
+	#isHealingSuppressed(backoffKey: string, credentialId: number, nowMs: number): boolean {
+		const state = this.#getUsageHealState(backoffKey, credentialId, nowMs);
+		return state !== undefined && state.consecutiveHeals >= MAX_CONSECUTIVE_USAGE_HEALS;
 	}
 
 	#readPersistedCredentialBlock(
@@ -542,12 +589,18 @@ export class CredentialBlocks implements BlocksApi {
 				: blockedUntilMs === existingUntil
 					? existingTimed || providerTimed
 					: existingTimed;
+		const nowMs = Date.now();
 		backoffMap.set(credentialId, {
 			until: nextBlockedUntil,
 			timed: nextTimed,
-			probeAfter: Math.min(nextBlockedUntil, Date.now() + USAGE_REPORT_TTL_MS),
+			probeAfter: Math.min(nextBlockedUntil, nowMs + USAGE_REPORT_TTL_MS),
 		});
 		this.#credentialBackoff.set(backoffKey, backoffMap);
+		const healState = this.#getUsageHealState(backoffKey, credentialId, nowMs);
+		if (healState && nextBlockedUntil > healState.windowUntilMs) {
+			healState.windowUntilMs = nextBlockedUntil;
+			healState.warnedUntilMs = undefined;
+		}
 		this.#deps.usageCache.invalidate(provider);
 
 		const upsertCredentialBlock = this.#deps.store.upsertCredentialBlock?.bind(this.#deps.store);
@@ -597,18 +650,22 @@ export class CredentialBlocks implements BlocksApi {
 		for (const key of this.#credentialBackoff.keys()) {
 			if (key === providerKey || key.startsWith(scopedPrefix)) this.#deleteCredentialBackoff(key, credentialId);
 		}
+		this.#clearAllUsageHealStateForCredential(credentialId);
 	}
 
 	/** Clear exactly one block scope, preserving unrelated account and model blocks. */
 	clearScope(provider: string, credentialId: number, providerKey: string, blockScope: string | undefined): boolean {
+		const scopedKey = scopedBackoffKey(providerKey, blockScope);
 		// A damaged store neither holds nor reads persisted rows; memory is the whole block.
 		if (this.#deps.health.damaged) {
-			this.#deleteCredentialBackoff(scopedBackoffKey(providerKey, blockScope), credentialId);
+			this.#deleteCredentialBackoff(scopedKey, credentialId);
+			this.#clearUsageHealState(scopedKey, credentialId);
 			return true;
 		}
 		try {
 			this.delete(credentialId, providerKey, blockScope ?? "", false);
-			this.#deleteCredentialBackoff(scopedBackoffKey(providerKey, blockScope), credentialId);
+			this.#deleteCredentialBackoff(scopedKey, credentialId);
+			this.#clearUsageHealState(scopedKey, credentialId);
 			return true;
 		} catch (err) {
 			logger.debug("Failed to clear persisted credential block", {
@@ -677,6 +734,7 @@ export class CredentialBlocks implements BlocksApi {
 			if (this.#exactBlockedUntil(credentialId, providerKey, scope, persisted) === undefined) continue;
 			this.clearScope(provider, credentialId, providerKey, scope);
 		}
+		this.#clearAllUsageHealStateForCredential(credentialId, providerKey);
 	}
 
 	/** Providers whose stale usage-limit blocks a healthy live report may clear. */
@@ -707,12 +765,22 @@ export class CredentialBlocks implements BlocksApi {
 			)
 		)
 			return false;
-		if (
-			!this.#deps.strategies(provider)?.healsGlobalBlocks &&
-			this.#blockedUntilById(credentialId, providerKey, undefined, persistedScopes) !== undefined
-		)
-			return false;
-		return this.#blockedUntilById(credentialId, providerKey, blockScopeOrScopes, persistedScopes) !== undefined;
+		const nowMs = Date.now();
+		const globalBlocked = this.#exactBlockedUntil(credentialId, providerKey, undefined, persistedScopes) !== undefined;
+		if (globalBlocked) {
+			if (!this.#deps.strategies(provider)?.healsGlobalBlocks) return false;
+			if (this.#isHealingSuppressed(providerKey, credentialId, nowMs)) return false;
+		}
+		const requestedScopes = (
+			typeof blockScopeOrScopes === "string" ? [blockScopeOrScopes] : (blockScopeOrScopes ?? [])
+		).filter(scope => scope.length > 0);
+		let anyBlocked = globalBlocked;
+		for (const scope of requestedScopes) {
+			if (this.#exactBlockedUntil(credentialId, providerKey, scope, persistedScopes) === undefined) continue;
+			anyBlocked = true;
+			if (this.#isHealingSuppressed(scopedBackoffKey(providerKey, scope), credentialId, nowMs)) return false;
+		}
+		return anyBlocked;
 	}
 
 	/**
@@ -778,12 +846,44 @@ export class CredentialBlocks implements BlocksApi {
 		if (Math.max(scopedProbeAfterMs, storeScopedProbeAfterMs) > Math.min(nowMs, fetchedAt)) {
 			return;
 		}
+		const existingHeal = this.#getUsageHealState(scopedKey, credentialId, nowMs);
+		if (existingHeal && existingHeal.consecutiveHeals >= MAX_CONSECUTIVE_USAGE_HEALS) {
+			if (blockedUntilMs > existingHeal.windowUntilMs) {
+				existingHeal.windowUntilMs = blockedUntilMs;
+			}
+			if (existingHeal.warnedUntilMs !== blockedUntilMs) {
+				existingHeal.warnedUntilMs = blockedUntilMs;
+				logger.warn(
+					"Suppressed usage-report block healing after repeated heal-and-reblock cycles; waiting for block expiry",
+					{
+						credentialId,
+						provider,
+						blockScope,
+						blockedUntilMs,
+						consecutiveHeals: existingHeal.consecutiveHeals,
+					},
+				);
+			}
+			return;
+		}
+		const nextConsecutiveHeals = (existingHeal?.consecutiveHeals ?? 0) + 1;
+		const nextWindowUntilMs = Math.max(existingHeal?.windowUntilMs ?? 0, blockedUntilMs);
 		if (!this.clearScope(provider, credentialId, providerKey, blockScope)) return;
+		let byCred = this.#usageHealState.get(scopedKey);
+		if (!byCred) {
+			byCred = new Map();
+			this.#usageHealState.set(scopedKey, byCred);
+		}
+		byCred.set(credentialId, {
+			consecutiveHeals: nextConsecutiveHeals,
+			windowUntilMs: nextWindowUntilMs,
+		});
 		logger.info("Cleared stale usage-limit block after healthy live usage report", {
 			credentialId,
 			provider,
 			blockScope,
 			clearedBlockedUntilMs: blockedUntilMs,
+			consecutiveHeals: nextConsecutiveHeals,
 		});
 	}
 
@@ -856,7 +956,9 @@ export class CredentialBlocks implements BlocksApi {
 		if (!deleteCredentialBlock) return;
 		try {
 			deleteCredentialBlock(credentialId, providerKey, blockScope);
-			this.#deleteCredentialBackoff(scopedBackoffKey(providerKey, blockScope), credentialId);
+			const scopedKey = scopedBackoffKey(providerKey, blockScope || undefined);
+			this.#deleteCredentialBackoff(scopedKey, credentialId);
+			this.#clearUsageHealState(scopedKey, credentialId);
 		} catch (err) {
 			if (this.#deps.health.handle(err)) this.#deps.health.assertWritable();
 			throw err;
@@ -871,6 +973,7 @@ export class CredentialBlocks implements BlocksApi {
 		if (!deleteCredentialBlocks) return;
 		try {
 			deleteCredentialBlocks(credentialId);
+			this.#clearAllUsageHealStateForCredential(credentialId);
 		} catch (err) {
 			if (this.#deps.health.handle(err)) this.#deps.health.assertWritable();
 			throw err;
