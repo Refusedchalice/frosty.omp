@@ -718,4 +718,53 @@ describe("AuthStorage forceRefresh + rotateSessionCredential", () => {
 		});
 		expect(await auth.keys.get("anthropic", "next-request")).toBe("token");
 	});
+
+	test("unattributed org-policy 403 after failover refusal does not block a quota-limited pinned account (#23357)", async () => {
+		const now = 1_770_000_000_000;
+		const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+		try {
+			await seed(["pinned-access", "failover-access"], "anthropic", token => ({
+				email: token === "pinned-access" ? "pinned@example.test" : "failover@example.test",
+				orgId: token === "pinned-access" ? "org-healthy" : "org-refused",
+			}));
+			const pinnedRow = oauthRow("pinned-access", "anthropic");
+			const failoverRow = oauthRow("failover-access", "anthropic");
+			const sessionId = "session-23357";
+
+			// Pin healthy account A, then quota-block A for 30 minutes (within the 1h OAuth expiry).
+			expect(await auth.keys.get("anthropic", sessionId)).toBe("pinned-access");
+			await auth.limits.markReached("anthropic", sessionId, {
+				credentialId: pinnedRow.id,
+				retryAfterMs: 30 * 60_000,
+				providerTimed: true,
+			});
+
+			// Request layer fails over to B, receives 403 org-policy, and explicitly blocks B.
+			const orgError = new ProviderHttpError(ORG_DENIAL_BODY, 403, { code: "oauth_not_allowed_for_organization" });
+			await auth.limits.rotate("anthropic", sessionId, {
+				credentialId: failoverRow.id,
+				error: orgError,
+				modelId: "claude-fable-5-2",
+				waitForSibling: false,
+			});
+
+			// Session recovery replays the same 403 without a credentialId: must NOT block pinned A for 7 days.
+			await auth.limits.rotate("anthropic", sessionId, {
+				error: orgError,
+				modelId: "claude-fable-5-2",
+				waitForSibling: false,
+			});
+
+			const pinnedScopes = auth.blocks.list([pinnedRow.id]).map(b => b.blockScope);
+			const failoverScopes = auth.blocks.list([failoverRow.id]).map(b => b.blockScope);
+			expect(failoverScopes).toContain("oauth-org-policy");
+			expect(pinnedScopes).not.toContain("oauth-org-policy");
+
+			// Once A's 30-minute quota expires, A is immediately usable again.
+			clock.mockReturnValue(now + 30 * 60_000 + 1);
+			expect(await auth.keys.get("anthropic", sessionId)).toBe("pinned-access");
+		} finally {
+			clock.mockRestore();
+		}
+	});
 });

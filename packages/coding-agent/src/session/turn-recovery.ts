@@ -2842,6 +2842,8 @@ export class TurnRecovery {
 		failedMessage: AssistantMessage,
 		options?: {
 			excludeProvider?: string;
+			/** Keep zero-cost (free) models on `excludeProvider` eligible (e.g. OpenCode Go free models under GoUsageLimitError, #23359). */
+			allowFreeOnExcludedProvider?: boolean;
 			pinFallback?: boolean;
 			preserveFailedTurn?: boolean;
 			wrapAround?: boolean;
@@ -2899,7 +2901,17 @@ export class TurnRecovery {
 				// sets `switchedModel`, and the retry budget is reset to 1 on every
 				// failure — an unbounded retry loop against a model that cannot work.
 				if (this.#isNoOpRetryFallback(candidate, selector)) continue;
-				if (options?.excludeProvider === candidate.provider) continue;
+				const isFreeCandidate =
+					candidate.cost.input === 0 &&
+					candidate.cost.output === 0 &&
+					candidate.cost.cacheRead === 0 &&
+					candidate.cost.cacheWrite === 0;
+				if (
+					options?.excludeProvider === candidate.provider &&
+					!(options.allowFreeOnExcludedProvider && isFreeCandidate)
+				) {
+					continue;
+				}
 				// Redeeming Anthropic fallback credit replays the refused request's frozen
 				// body; the server validates thinking blocks across the boundary itself
 				// using the credit token.
@@ -3503,6 +3515,7 @@ export class TurnRecovery {
 						error: message.errorClassificationMessage ?? errorMessage,
 						modelId: currentModel.id,
 						baseUrl: currentModel.baseUrl,
+						credentialId: message.credentialId,
 						signal: rotateAbortController.signal,
 						waitForSibling: rotationsRemaining > 0,
 					},
@@ -3682,6 +3695,7 @@ export class TurnRecovery {
 				}
 				switchedModel = await this.#tryRetryModelFallback(currentSelector, message, {
 					excludeProvider: longUsageLimitFallback ? currentModel.provider : undefined,
+					allowFreeOnExcludedProvider: longUsageLimitFallback,
 					pinFallback: classifierRefusal,
 					refusalWalk: classifierRefusal,
 					preserveFailedTurn,

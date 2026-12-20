@@ -1893,4 +1893,29 @@ describe("AgentSession retry delay cap", () => {
 			content: [{ type: "text", text: "recovered after default 502 retry budget" }],
 		});
 	});
+
+	it("keeps zero-cost OpenCode Go free models eligible under a long GoUsageLimitError (#23359)", async () => {
+		const GO_FREE = "opencode-go/subq-savant-1.4-free";
+		const { session, requested, events } = await run({
+			model: GO_FLASH,
+			settings: {
+				...CAP,
+				"retry.modelFallback": true,
+				"retry.fallbackChains": {
+					[GO_FLASH]: [GO_PRO, GO_FREE],
+				},
+			},
+			replies: ({ model }) =>
+				model.id === "deepseek-v4-flash"
+					? { throw: "429 Weekly usage limit reached. type=GoUsageLimitError retry-after-ms=197039000" }
+					: { content: ["served by free model"] },
+		});
+
+		expect(requested).toEqual([GO_FLASH, GO_FREE]);
+		expect(events("retry_fallback_applied")).toEqual([expect.objectContaining({ from: GO_FLASH, to: GO_FREE })]);
+		expect(lastAssistant(session)).toMatchObject({
+			stopReason: "stop",
+			content: [{ type: "text", text: "served by free model" }],
+		});
+	});
 });

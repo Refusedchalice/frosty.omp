@@ -635,6 +635,17 @@ export class RateLimits implements LimitsApi {
 				// A request-layer recovery may have already recorded the refusal and dropped the pin.
 				return this.#exhaustedOrgPolicyRotation(provider, sessionId, routing.siblingBlockScopes);
 			}
+			// When rotation was called without an explicit failed credentialId/apiKey
+			// (e.g. session recovery replaying an error already handled by the request layer),
+			// do not blame an already-blocked sticky pin: a quota-blocked pin could not have
+			// served the failing request, so stamping a 7-day org-policy block on it would
+			// lock out a healthy account after a failover sibling's 403 (#23357).
+			if (
+				!sessionCredential.explicit &&
+				this.#deps.blocks.isBlocked(provider, routing.providerKey, sessionCredential.index, routing.siblingBlockScopes)
+			) {
+				return this.#exhaustedOrgPolicyRotation(provider, sessionId, routing.siblingBlockScopes);
+			}
 			// Account-wide denials must not inherit a quota scope that healthy usage can heal.
 			const orgPolicy =
 				!modelPolicy &&
