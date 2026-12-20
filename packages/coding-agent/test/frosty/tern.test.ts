@@ -152,7 +152,9 @@ describe("frosty.omp Tern integration helpers", () => {
 
 		const unixInstall = buildTernInstallPlan({ platform: "linux", version: "tern-v0.9.60" });
 		expect(unixInstall.command).toBe("sh");
+		expect(unixInstall.args[1]).toContain("set -e;");
 		expect(unixInstall.args[1]).toContain(TERN_INSTALL_SH_URL);
+		expect(unixInstall.args[1]).toContain('-o "$tmp"');
 		expect(unixInstall.args[3]).toBe("0.9.60");
 
 		const winUninstall = buildTernInstallPlan({ platform: "win32", uninstall: true });

@@ -271,23 +271,24 @@ export function buildTernInstallPlan(options: {
 		};
 	}
 
+	const unixFetchAndRun = `set -e; tmp=$(mktemp); trap 'rm -f "$tmp"' EXIT; curl -fsSL "${TERN_INSTALL_SH_URL}" -o "$tmp"; sh "$tmp"`;
 	if (uninstall) {
 		return {
 			command: "sh",
-			args: ["-c", `curl -fsSL "${TERN_INSTALL_SH_URL}" | sh -s -- --uninstall`],
+			args: ["-c", `${unixFetchAndRun} --uninstall`],
 			description: "Uninstall Tern via Stencil's signed installer",
 		};
 	}
 	if (version) {
 		return {
 			command: "sh",
-			args: ["-c", `curl -fsSL "${TERN_INSTALL_SH_URL}" | sh -s -- --version "$1"`, "frosty-tern-install", version],
+			args: ["-c", `${unixFetchAndRun} --version "$1"`, "frosty-tern-install", version],
 			description: `Install Tern v${version} via Stencil's signed installer`,
 		};
 	}
 	return {
 		command: "sh",
-		args: ["-c", `curl -fsSL "${TERN_INSTALL_SH_URL}" | sh`],
+		args: ["-c", unixFetchAndRun],
 		description: "Install latest Tern release via Stencil's signed installer",
 	};
 }
