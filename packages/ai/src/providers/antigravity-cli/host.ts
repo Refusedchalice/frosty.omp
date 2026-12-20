@@ -756,11 +756,19 @@ export class AgyHost implements ProviderSessionState {
 
 	/** Hold `transcript` as the conversation's content and record what is new in its on-disk ledger. */
 	#commitLedger(conversationId: string, transcript: readonly Message[], pendingToolCallId?: string): void {
+		const previous = this.#ledger;
 		const ledger: Ledger = { entries: ledgerEntries(transcript), pendingToolCallId };
 		this.#ledger = ledger;
 		const recorded = this.#recorded?.conversationId === conversationId ? this.#recorded.entries : 0;
+		// Rewind `at` to the first differing entry if a leading transient directive
+		// vanished between steps (e.g. mode exit), keeping the on-disk `.ledger` valid.
+		let at = 0;
+		if (recorded > 0 && previous) {
+			const limit = Math.min(recorded, previous.entries.length, ledger.entries.length);
+			while (at < limit && previous.entries[at]!.digest === ledger.entries[at]!.digest) at++;
+		}
 		try {
-			appendLedger(this.#geminiDir, conversationId, ledger, recorded);
+			appendLedger(this.#geminiDir, conversationId, ledger, at);
 			this.#recorded = { conversationId, entries: ledger.entries.length };
 		} catch (error) {
 			this.#recorded = undefined;

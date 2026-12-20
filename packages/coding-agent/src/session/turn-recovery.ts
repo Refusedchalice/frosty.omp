@@ -942,6 +942,7 @@ export class TurnRecovery {
 		});
 		this.#host.agent.appendMessage({
 			role: "developer",
+			transient: true,
 			content: [
 				{
 					type: "text",
@@ -1015,6 +1016,7 @@ export class TurnRecovery {
 		});
 		this.#host.agent.appendMessage({
 			role: "developer",
+			transient: true,
 			content: [
 				{
 					type: "text",
@@ -1463,6 +1465,7 @@ export class TurnRecovery {
 		await this.#dropAssistantTurnDurably(assistantMessage);
 		this.#host.agent.appendMessage({
 			role: "developer",
+			transient: true,
 			content: [{ type: "text", text: this.#emptyStopRetryReminder() }],
 			attribution: "agent",
 			timestamp: Date.now(),
@@ -1578,6 +1581,7 @@ export class TurnRecovery {
 
 		this.#host.agent.appendMessage({
 			role: "developer",
+			transient: true,
 			content: [{ type: "text", text: this.#unexpectedStopRetryReminder() }],
 			attribution: "agent",
 			timestamp: Date.now(),
@@ -1763,6 +1767,7 @@ export class TurnRecovery {
 		});
 		this.#host.agent.appendMessage({
 			role: "developer",
+			transient: true,
 			content: [{ type: "text", text: reminder }],
 			attribution: "agent",
 			timestamp: Date.now(),
@@ -4080,6 +4085,7 @@ export class TurnRecovery {
 		});
 		this.#host.agent.appendMessage({
 			role: "developer",
+			transient: true,
 			content: [{ type: "text", text: reminder }],
 			attribution: "agent",
 			timestamp: Date.now(),

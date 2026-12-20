@@ -136,8 +136,11 @@ import {
 	invalidateConvertToLlmArrayCache,
 	INTERRUPTED_THINKING_MESSAGE_TYPE,
 	isUserAuthoredMessage,
+	PLAN_MODE_CONTEXT_MESSAGE_TYPE,
+	PREWALK_PLAN_MESSAGE_TYPE,
 	replaceLiveMessages,
 	type CustomMessage,
+	VIBE_MODE_CONTEXT_MESSAGE_TYPE,
 } from "./messages";
 import { type CompletionJournal, journalCompletion } from "./model-usage-journal";
 import { isTerminalTextAssistantAnswer, queuedSubmissionQuery } from "./queued-messages";
@@ -802,6 +805,61 @@ function snapcompactTextReserveTokens(shape: snapcompact.Shape): number {
  */
 type ShapedRender = snapcompact.ArchiveView | "undrawable" | "failed";
 
+function isUnpersistedLiveTransientMessage(message: AgentMessage): boolean {
+	if (message.role === "developer") return message.transient === true;
+	if (message.role === "custom") {
+		return (
+			message.customType === VIBE_MODE_CONTEXT_MESSAGE_TYPE ||
+			message.customType === PLAN_MODE_CONTEXT_MESSAGE_TYPE ||
+			message.customType === PREWALK_PLAN_MESSAGE_TYPE
+		);
+	}
+	return false;
+}
+
+function samePruneAlignedMessage(previous: AgentMessage, rebuilt: AgentMessage): boolean {
+	if (previous.role !== rebuilt.role) return false;
+	if (previous.role === "toolResult" && rebuilt.role === "toolResult") {
+		return previous.toolCallId === rebuilt.toolCallId;
+	}
+	if (previous.role === "custom" && rebuilt.role === "custom") {
+		return previous.customType === rebuilt.customType && previous.timestamp === rebuilt.timestamp;
+	}
+	return previous.timestamp === rebuilt.timestamp;
+}
+
+/**
+ * Re-insert unpersisted live transient messages (mode context, prewalk nudges,
+ * memory-only recovery reminders) into their exact slots after a prune rebuild
+ * from `session.jsonl`, so routine tool-result pruning never evicts them out
+ * from under stateful provider ledgers (#22793).
+ */
+export function mergeLiveTransientMessages(
+	previous: readonly AgentMessage[],
+	rebuilt: readonly AgentMessage[],
+): AgentMessage[] {
+	if (!previous.some(isUnpersistedLiveTransientMessage)) return [...rebuilt];
+	const merged: AgentMessage[] = [];
+	let r = 0;
+	for (const message of previous) {
+		if (r < rebuilt.length && samePruneAlignedMessage(message, rebuilt[r]!)) {
+			merged.push(rebuilt[r]!);
+			r++;
+			continue;
+		}
+		if (isUnpersistedLiveTransientMessage(message)) {
+			merged.push(message);
+			continue;
+		}
+		return [...rebuilt];
+	}
+	while (r < rebuilt.length) {
+		merged.push(rebuilt[r]!);
+		r++;
+	}
+	return merged;
+}
+
 /** Owns compaction, pruning, shake, promotion, and automatic context maintenance. */
 export class SessionMaintenance {
 	#compactionAbortController: AbortController | undefined;
@@ -1062,7 +1120,7 @@ export class SessionMaintenance {
 	 * fails so live context never diverges from the history its derived state
 	 * (advisor prefix, todo phases, provider sessions) was built from.
 	 */
-	/** Persists a prune (undoing it if the rewrite fails) and rebuilds the live context from the rewritten branch. */
+	/** Persists a prune (undoing it if the rewrite fails) and rebuilds the live context from the rewritten branch while preserving live transient directives. */
 	async #persistPrune(result: PruneResult, advisorRebaseReason: string): Promise<void> {
 		try {
 			await this.#host.sessionManager.rewriteEntries();
@@ -1070,8 +1128,11 @@ export class SessionMaintenance {
 			result.undo();
 			throw error;
 		}
+		const previousMessages = this.#host.agent.state.messages;
 		const sessionContext = this.#host.buildDisplaySessionContext();
-		this.#host.replaceMessagesFromSessionContext(sessionContext.messages);
+		this.#host.replaceMessagesFromSessionContext(
+			mergeLiveTransientMessages(previousMessages, sessionContext.messages),
+		);
 		this.#host.rebaseAdvisorPrefix(advisorRebaseReason);
 		this.#host.syncTodoPhasesFromBranch();
 		this.#host.closeCodexProviderSessionsForHistoryRewrite();
@@ -4551,6 +4612,7 @@ export class SessionMaintenance {
 					if (assistantMessage.usage.output > 0) {
 						this.#host.agent.appendMessage({
 							role: "developer",
+							transient: true,
 							content: [
 								{
 									type: "text",

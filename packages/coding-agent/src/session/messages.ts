@@ -20,6 +20,9 @@ import {
 	isUserTurnInitiator,
 	type SkillPromptDetails,
 	BTW_INJECT_MESSAGE_TYPE,
+	PLAN_MODE_CONTEXT_MESSAGE_TYPE,
+	PREWALK_PLAN_MESSAGE_TYPE,
+	VIBE_MODE_CONTEXT_MESSAGE_TYPE,
 } from "./transcript/messages";
 export {
 	SKILL_PROMPT_MESSAGE_TYPE,
@@ -1349,7 +1352,16 @@ function convertOne(m: AgentMessage, interruptedNext: boolean, obfuscator?: Secr
 			const split = convertImageBearingCustomMessage(m);
 			if (split) return split;
 			const converted = convertMessageToLlm(m);
-			return converted ? [converted] : [];
+			if (!converted) return [];
+			if (
+				converted.role === "developer" &&
+				(m.customType === VIBE_MODE_CONTEXT_MESSAGE_TYPE ||
+					m.customType === PLAN_MODE_CONTEXT_MESSAGE_TYPE ||
+					m.customType === PREWALK_PLAN_MESSAGE_TYPE)
+			) {
+				return [{ ...converted, transient: true }];
+			}
+			return [converted];
 		}
 		case "hookMessage": {
 			if (!isCustomMessageContent(m.content)) return [];

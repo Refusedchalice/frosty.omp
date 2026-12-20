@@ -1448,4 +1448,73 @@ describe("AgyHost on-disk conversations", () => {
 			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
 		}
 	});
+
+	it("resumes and restores across reload when transient mode/recovery developer messages are absent (#22793)", async () => {
+		const harness = new Harness();
+		const prompts: ContentBlock[][] = [];
+		const makeHost = () => new AgyHost({ schedule: harness.schedule, startTransport: toolLoop(harness, prompts) });
+		const host1 = makeHost();
+		const host2 = makeHost();
+		try {
+			const vibeDirective: Message = {
+				role: "developer",
+				transient: true,
+				content: [{ type: "text", text: "<vibe-mode>active</vibe-mode>" }],
+				attribution: "agent",
+				timestamp: 1,
+			};
+			const messages: Message[] = [vibeDirective, user("inspect big.txt")];
+			const parked = await run(host1, harness, messages, harness.geminiDir, "v1");
+			const sessionId = harness.sessions[0]!;
+			const db = new Database(conversationStorePath(harness.geminiDir, sessionId));
+			try {
+				db.run("CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data TEXT)");
+				db.run("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data TEXT)");
+				db.run("CREATE TABLE executor_metadata (idx INTEGER PRIMARY KEY, data TEXT)");
+				db.run("INSERT INTO parent_references VALUES (0, 'p0')");
+				db.run("INSERT INTO gen_metadata VALUES (0, 'g0')");
+				db.run("INSERT INTO executor_metadata VALUES (0, 'e0')");
+			} finally {
+				db.close();
+			}
+			messages.push(parked.output, readResult(parked.output, "contents of big.txt"));
+			const answered = await run(host1, harness, messages, harness.geminiDir, "v1");
+			messages.push(answered.output);
+
+			// Inject an unpersisted unexpected-stop recovery directive and complete another turn.
+			const unexpectedStop: Message = {
+				role: "developer",
+				transient: true,
+				content: [{ type: "text", text: "Continue where you left off." }],
+				attribution: "agent",
+				timestamp: 2,
+			};
+			messages.push(unexpectedStop);
+			const answered2 = await run(host1, harness, messages, harness.geminiDir, "v1");
+			expect(answered2.output.stopReason).toBe("stop");
+			messages.push(answered2.output);
+
+			// Simulate restarting into a fresh host2 rebuilt strictly from session.jsonl
+			// (both the leading vibe-mode directive and the mid-session unexpected-stop directive are gone).
+			const persistedOnly: Message[] = [
+				messages[1]!,
+				messages[2]!,
+				messages[3]!,
+				messages[4]!,
+				messages[6]!,
+				user("next prompt after restart"),
+			];
+			const resumed = await run(host2, harness, persistedOnly, harness.geminiDir, "v1");
+			expect(resumed.output.stopReason).toBe("stop");
+			// Reattached to the existing conversation instead of starting a fresh full-transcript replay.
+			expect(harness.sessions).toHaveLength(1);
+			expect(harness.loadSessions).toHaveLength(1);
+			expect(promptText(prompts.at(-1)!)).toBe("next prompt after restart");
+			expect(promptText(prompts.at(-1)!)).not.toContain("conversation-checkpoint");
+		} finally {
+			host1.close();
+			host2.close();
+			fs.rmSync(harness.geminiDir, { recursive: true, force: true });
+		}
+	});
 });

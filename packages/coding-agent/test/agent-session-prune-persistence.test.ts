@@ -9,6 +9,7 @@ import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
 import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
 import { AdvisorOutputQuarantinedError, AdvisorRuntime } from "@oh-my-pi/pi-coding-agent/advisor/runtime";
 import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { convertToLlm, VIBE_MODE_CONTEXT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -260,5 +261,43 @@ describe("AgentSession per-turn prune persistence", () => {
 		expect(replayed).toContain("⇒ ok · 1 line");
 		expect(replayed).not.toContain("30 lines");
 		runtime.dispose();
+	});
+
+	it("preserves unpersisted live transient directives (vibe-mode, unexpected-stop) in their slots across #persistPrune (#22793)", async () => {
+		const { session, sessionManager } = setup();
+		const vibeDirective: AgentMessage = {
+			role: "custom",
+			customType: VIBE_MODE_CONTEXT_MESSAGE_TYPE,
+			content: "<vibe-mode>active</vibe-mode>",
+			display: false,
+			attribution: "agent",
+			timestamp: 1,
+		};
+		const unexpectedStop: AgentMessage = {
+			role: "developer",
+			transient: true,
+			content: [{ type: "text", text: "Continue where you left off." }],
+			attribution: "agent",
+			timestamp: 2,
+		};
+		const base = session.agent.state.messages;
+		session.agent.replaceMessages([vibeDirective, ...base, unexpectedStop]);
+
+		await commitTurn(session);
+
+		// Useless tool result was pruned both live and on disk.
+		expect(resultText(session.agent.state.messages)).toBe(USELESS_NOTICE);
+		await sessionManager.flush();
+		const reloaded = await SessionManager.open(sessionManager.getSessionFile()!, harnessDir().path());
+		expect(resultText(reloaded.buildSessionContext().messages)).toBe(USELESS_NOTICE);
+
+		// Both unpersisted live transient directives remained in their exact slots.
+		expect(session.agent.state.messages[0]).toBe(vibeDirective);
+		expect(session.agent.state.messages).toContain(unexpectedStop);
+
+		// convertToLlm tags the converted vibe-mode developer message as transient.
+		const llmMessages = convertToLlm(session.agent.state.messages);
+		expect(llmMessages[0]).toMatchObject({ role: "developer", transient: true });
+		expect(llmMessages.some(message => message.role === "developer" && message.transient === true)).toBe(true);
 	});
 });

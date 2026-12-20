@@ -4771,6 +4771,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (!notice) return false;
 		this.agent.appendMessage({
 			role: "developer",
+			transient: true,
 			content: [{ type: "text", text: notice }],
 			attribution: "agent",
 			timestamp: Date.now(),
@@ -16456,6 +16457,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		].join("\n");
 		this.agent.appendMessage({
 			role: "developer",
+			transient: true,
 			content: [{ type: "text", text: reminder }],
 			attribution: "agent",
 			timestamp: Date.now(),

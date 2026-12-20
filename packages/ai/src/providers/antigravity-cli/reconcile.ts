@@ -35,6 +35,8 @@ export interface LedgerEntry {
 	turnDigest?: string;
 	/** Tool results may be pruned locally while agy keeps the original. */
 	toolResult?: { id: string; name: string; isError: boolean };
+	/** Memory-only transient directives (mode context, recovery reminders) may vanish on reload or mode exit (#22793). */
+	transient?: true;
 }
 /** The leading transcript represented by the live conversation, one entry per message. */
 export interface Ledger {
@@ -59,11 +61,31 @@ export type TurnPlan =
 /** Resolves recorded per-message ledger entries for an on-disk checkpoint so `restore` tolerates local elisions (#22790). */
 export type CheckpointLedgerResolver = (conversationId: string, digest: string) => readonly LedgerEntry[] | undefined;
 
-/** True when every message in `messages` still holds against the recorded `entries` (tolerating local prune/shake). */
-export function prefixHolds(entries: readonly LedgerEntry[], messages: readonly Message[]): boolean {
-	if (entries.length !== messages.length) return false;
+/**
+ * Match every recorded entry against a leading slice of `messages`, allowing
+ * recorded `transient` memory-only developer directives (mode context, recovery
+ * reminders) to be absent after session reload or mode exit (#22793). Returns
+ * the number of matched messages, or `undefined` when any non-transient entry
+ * mismatches.
+ */
+function matchLedgerPrefix(entries: readonly LedgerEntry[], messages: readonly Message[]): number | undefined {
+	if (entries.length === 0) return messages.length === 0 ? 0 : undefined;
 	const collapsedIds = collapsedToolCallIds(messages);
-	return entries.every((entry, index) => holds(entry, messages[index]!, collapsedIds));
+	let cursor = 0;
+	for (const entry of entries) {
+		if (cursor < messages.length && holds(entry, messages[cursor]!, collapsedIds)) {
+			cursor++;
+			continue;
+		}
+		if (entry.transient === true) continue;
+		return undefined;
+	}
+	return cursor > 0 ? cursor : undefined;
+}
+
+/** True when every message in `messages` still holds against the recorded `entries` (tolerating local prune/shake and omitted transient directives). */
+export function prefixHolds(entries: readonly LedgerEntry[], messages: readonly Message[]): boolean {
+	return matchLedgerPrefix(entries, messages) === messages.length;
 }
 
 /** Reuse only a visible prefix the live conversation holds; otherwise fork a recorded turn end or reseed. */
@@ -72,22 +94,21 @@ export function planTurn(
 	ledger: Ledger | undefined,
 	resolveCheckpointEntries?: CheckpointLedgerResolver,
 ): TurnPlan {
-	if (
-		ledger &&
-		messages.length > ledger.entries.length &&
-		prefixHolds(ledger.entries, messages.slice(0, ledger.entries.length))
-	) {
-		const tail = messages.slice(ledger.entries.length);
-		const first = tail[0];
-		const toolResult =
-			ledger.pendingToolCallId !== undefined &&
-			first?.role === "toolResult" &&
-			first.toolCallId === ledger.pendingToolCallId
-				? first
-				: undefined;
-		const input = toolResult ? tail.slice(1) : tail;
-		if ((ledger.pendingToolCallId === undefined || toolResult) && input.every(isInputMessage)) {
-			return { kind: "resume", toolResult, input };
+	if (ledger) {
+		const matched = matchLedgerPrefix(ledger.entries, messages);
+		if (matched !== undefined && matched < messages.length) {
+			const tail = messages.slice(matched);
+			const first = tail[0];
+			const toolResult =
+				ledger.pendingToolCallId !== undefined &&
+				first?.role === "toolResult" &&
+				first.toolCallId === ledger.pendingToolCallId
+					? first
+					: undefined;
+			const input = toolResult ? tail.slice(1) : tail;
+			if ((ledger.pendingToolCallId === undefined || toolResult) && input.every(isInputMessage)) {
+				return { kind: "resume", toolResult, input };
+			}
 		}
 	}
 	for (let index = messages.length - 1; index >= 0; index--) {
@@ -151,6 +172,7 @@ export function ledgerEntries(messages: readonly Message[]): LedgerEntry[] {
 			message.role === "toolResult"
 				? { id: message.toolCallId, name: message.toolName, isError: message.isError }
 				: undefined,
+		transient: message.role === "developer" && message.transient === true ? true : undefined,
 	}));
 }
 

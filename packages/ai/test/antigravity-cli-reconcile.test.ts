@@ -265,6 +265,75 @@ describe("antigravity-cli planTurn", () => {
 		const editedUser: Message[] = [user("actually do something else"), orig[1]!, orig[2]!, orig[3]!, next];
 		expect(planTurn(editedUser, undefined, resolver).kind).toBe("fresh");
 	});
+
+	it("tolerates omitted transient developer directives (vibe-mode, unexpected-stop) across resume and checkpoint restore, while rejecting missing persisted developer messages (#22793)", () => {
+		const conversationId = "00000000-0000-4000-8000-000000000002";
+		const checkpoint = { steps: 6, generations: 2, executions: 0 };
+		const vibeMode: Message = {
+			role: "developer",
+			transient: true,
+			content: [{ type: "text", text: "<vibe-mode>active</vibe-mode>" }],
+			attribution: "agent",
+			timestamp: 1,
+		};
+		const unexpectedStop: Message = {
+			role: "developer",
+			transient: true,
+			content: [{ type: "text", text: "Continue where you left off." }],
+			attribution: "agent",
+			timestamp: 4,
+		};
+		const persistedDev: Message = {
+			role: "developer",
+			content: [{ type: "text", text: "Persisted reminder" }],
+			attribution: "agent",
+			timestamp: 2,
+		};
+		const firstReply = assistantMessage([{ type: "text", text: "partial" }], { stopReason: "stop" });
+		const secondReply = assistantMessage([{ type: "text", text: "finished" }], { stopReason: "stop" });
+		const orig: Message[] = [vibeMode, user("build feature"), persistedDev, firstReply, unexpectedStop, secondReply];
+		const digest = transcriptDigest(orig);
+		orig[5] = assistantMessage([{ type: "text", text: "finished" }], {
+			stopReason: "stop",
+			providerPayload: { type: "antigravityCli", conversationId, digest, checkpoint },
+		});
+		const recorded = ledgerEntries(orig);
+		const resolver = (id: string, targetDigest: string) =>
+			id === conversationId && targetDigest === digest ? recorded : undefined;
+		const next = user("follow up");
+
+		// Reloaded from session.jsonl: both transient directives are absent, persisted messages remain.
+		const reloaded: Message[] = [orig[1]!, persistedDev, firstReply, orig[5]!, next];
+		expect(planTurn(reloaded, { entries: recorded })).toEqual({
+			kind: "resume",
+			toolResult: undefined,
+			input: [next],
+		});
+		expect(planTurn(reloaded, undefined, resolver)).toEqual({
+			kind: "restore",
+			conversationId,
+			digest,
+			checkpoint,
+			replay: [next],
+		});
+
+		// Missing a persisted (non-transient) developer message must NOT match.
+		const missingPersisted: Message[] = [orig[1]!, firstReply, orig[5]!, next];
+		expect(planTurn(missingPersisted, { entries: recorded }).kind).toBe("fresh");
+		expect(planTurn(missingPersisted, undefined, resolver).kind).toBe("fresh");
+
+		// Injecting a brand-new developer message agy never saw must NOT match.
+		const unseenDev: Message = {
+			role: "developer",
+			transient: true,
+			content: [{ type: "text", text: "<plan-mode>new</plan-mode>" }],
+			attribution: "agent",
+			timestamp: 9,
+		};
+		const withUnseen: Message[] = [unseenDev, orig[1]!, persistedDev, firstReply, orig[5]!, next];
+		expect(planTurn(withUnseen, { entries: recorded }).kind).toBe("fresh");
+		expect(planTurn(withUnseen, undefined, resolver).kind).toBe("fresh");
+	});
 });
 
 describe("antigravity-cli toolResultDelivery", () => {
