@@ -253,6 +253,50 @@ describe("frustration dashboard", () => {
 		expect(byModel[2].models.toSorted()).toEqual(["deepseek-flash", "deepseek-v4.1-flash"]);
 	});
 
+	it("merges Kimi K3 provider aliases and keeps distinct GPT-5.6/GPT-6 tiers separate (#16849)", async () => {
+		await initDb();
+		const t = Date.now() - 60_000;
+		insertUserMessageStats([
+			userMessage("k0", {}, "cline-pass/kimi-k3", "cline-pass", t),
+			userMessage("k1", {}, "kimi-k3", "moonshot", t + 1),
+			userMessage("k2", {}, "moonshotai/kimi-k3", "openrouter", t + 2),
+			userMessage("k3", {}, "k3", "kimi-code", t + 3),
+			userMessage("k4", {}, "kimi-k3.1-pro", "moonshot", t + 4),
+			userMessage("k5", {}, "moonshotai/kimi-k3.1-pro:batch", "openrouter", t + 5),
+			userMessage("k6", {}, "Kimi-K3.1-Pro-US", "wafer-serverless", t + 6),
+			userMessage("g0", {}, "gpt-5.6-luna", "openai", t + 7),
+			userMessage("g1", {}, "openai/gpt-5.6-luna", "openrouter", t + 8),
+			userMessage("g2", {}, "us.openai.gpt-5.6-luna", "amazon-bedrock", t + 9),
+			userMessage("g3", {}, "gpt-5.6-sol", "openai", t + 10),
+			userMessage("g4", {}, "stealth/gpt-5.6-sol", "kilo", t + 11),
+			userMessage("g5", {}, "gpt-6-astra", "openai", t + 12),
+			userMessage("g6", {}, "gpt-6-luna", "openai", t + 13),
+			userMessage("g7", {}, "gpt-6-sol", "openai", t + 14),
+			userMessage("g8", {}, "gpt-5.4", "openai", t + 15),
+			userMessage("g9", {}, "gpt-5.4-mini", "openai", t + 16),
+			userMessage("a0", {}, "gemini-4-argon", "google", t + 17),
+			userMessage("a1", {}, "google/gemini-4-argon", "openrouter", t + 18),
+		]);
+
+		const { byModel } = await getFrustrationDashboardStats("all");
+		expect(byModel.map(row => [row.key, row.label, row.messages])).toEqual([
+			["gemini/argon/4.0.0", "argon 4", 2],
+			["kimi/k/3.0.0", "kimi k3", 4],
+			["kimi/k-pro/3.1.0", "kimi k3.1-pro", 3],
+			["openai/gpt/5.4.0", "gpt 5.4", 1],
+			["openai/gpt-mini/5.4.0", "gpt-mini 5.4", 1],
+			["openai/luna/5.6.0", "luna 5.6", 3],
+			["openai/sol/5.6.0", "sol 5.6", 2],
+			["openai/astra/6.0.0", "astra 6", 1],
+			["openai/luna/6.0.0", "luna 6", 1],
+			["openai/sol/6.0.0", "sol 6", 1],
+		]);
+		const kimiK3 = byModel.find(row => row.key === "kimi/k/3.0.0");
+		expect(kimiK3?.models.toSorted()).toEqual(["cline-pass/kimi-k3", "k3", "kimi-k3", "moonshotai/kimi-k3"]);
+		const luna56 = byModel.find(row => row.key === "openai/luna/5.6.0");
+		expect(luna56?.models.toSorted()).toEqual(["gpt-5.6-luna", "openai/gpt-5.6-luna", "us.openai.gpt-5.6-luna"]);
+	});
+
 	it("quotes and runs the judge once per unique unjudged prose, streaming verdicts into the dashboard", async () => {
 		await initDb();
 		const repeated = "why did you do that again";

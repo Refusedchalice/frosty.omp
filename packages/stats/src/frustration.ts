@@ -124,6 +124,73 @@ export function getFrustrationJobStatus(): FrustrationJobStatus {
 	return { ...currentJob };
 }
 
+const OPENAI_NAMED_GPT_TIER_RE = /(?:^|[-_])(astra|luna|sol|terra|cyber)(?:$|[-_:])/;
+const OPENAI_SIZE_GPT_TIER_RE = /(?:^|[-_])(mini|nano|pro)(?:$|[-_:])/;
+const KIMI_K_VERSION_RE = /(?:^|[/.\-_])(?:kimi[-_])?k(\d+)(?:(?:\.|p|-)(\d)(?=$|[/.\-_:])|(?=$|[/.\-_:\s]))/;
+
+interface FrustrationModelIdentity {
+	modelClass: string;
+	family: string | null;
+	revision: string | null;
+	label?: string;
+}
+
+function resolveFrustrationModelIdentity(provider: string, model: string): FrustrationModelIdentity {
+	const identity = classifyModel(provider, model, { lenient: true });
+	const lower = model.toLowerCase();
+
+	// OpenAI GPT 5.6+/6+ named tiers (astra/luna/sol/terra/cyber) and size tiers (mini/nano/pro)
+	// share the taxonomy family `gpt` for request compatibility, but are distinct models in stats (#16849).
+	if (
+		identity.class === "openai" &&
+		(identity.family === "gpt" || (identity.family === undefined && /(?:^|[/.\-_])gpt-/.test(lower)))
+	) {
+		const gptIndex = lower.lastIndexOf("gpt-");
+		const gptTail = gptIndex >= 0 ? lower.slice(gptIndex) : lower;
+		const namedTier = OPENAI_NAMED_GPT_TIER_RE.exec(gptTail)?.[1];
+		const sizeTier = namedTier ? undefined : OPENAI_SIZE_GPT_TIER_RE.exec(gptTail)?.[1];
+		const family = namedTier ?? (sizeTier ? `gpt-${sizeTier}` : "gpt");
+		return {
+			modelClass: "openai",
+			family,
+			revision: identity.revision ?? null,
+		};
+	}
+
+	// Kimi K-series models encode their generation in the family (`k2`, `k2.5`, `k3`) without a
+	// taxonomy revision, which previously split provider prefixes (`cline-pass/kimi-k3` vs `kimi-k3`)
+	// into separate unclassified rows (#16849).
+	if (identity.class === "kimi" || /(?:^|[/.])moonshotai[/.]kimi-k/.test(lower)) {
+		const kMatch = KIMI_K_VERSION_RE.exec(lower);
+		if (kMatch) {
+			const major = kMatch[1]!;
+			const minor = kMatch[2] ?? "0";
+			const revision = identity.revision ?? `${major}.${minor}.0`;
+			const shortRevision = revision.replace(/(?:\.0)+$/, "");
+			const suffix = /(?:^|[-_:])code(?:$|[-_:])/.test(lower)
+				? "code"
+				: /(?:^|[-_:])thinking(?:$|[-_:])/.test(lower)
+					? "thinking"
+					: /(?:^|[-_:])pro(?:$|[-_:])/.test(lower)
+						? "pro"
+						: null;
+			const family = suffix ? `k-${suffix}` : "k";
+			return {
+				modelClass: "kimi",
+				family,
+				revision,
+				label: suffix ? `kimi k${shortRevision}-${suffix}` : `kimi k${shortRevision}`,
+			};
+		}
+	}
+
+	return {
+		modelClass: identity.class,
+		family: identity.family ?? null,
+		revision: identity.revision ?? null,
+	};
+}
+
 /**
  * Merge per-(model, provider) rows into catalog identities (`class/family/revision`)
  * so provider and spelling variants share a row. Classified rows sort by class,
@@ -132,10 +199,10 @@ export function getFrustrationJobStatus(): FrustrationJobStatus {
 export function mergeFrustrationRows(rows: readonly FrustrationModelRow[]): FrustrationModelStats[] {
 	const merged = new Map<string, FrustrationModelStats>();
 	for (const row of rows) {
-		const identity = classifyModel(row.provider ?? "", row.model, { lenient: true });
-		const classified = identity.class !== "unknown" && identity.revision !== undefined;
-		const family = identity.family ?? null;
-		const key = classified ? `${identity.class}/${family ?? ""}/${identity.revision}` : row.model;
+		const identity = resolveFrustrationModelIdentity(row.provider ?? "", row.model);
+		const classified = identity.modelClass !== "unknown" && identity.revision !== null;
+		const family = identity.family;
+		const key = classified ? `${identity.modelClass}/${family ?? ""}/${identity.revision}` : row.model;
 		const existing = merged.get(key);
 		if (existing) {
 			existing.messages += row.messages;
@@ -147,13 +214,15 @@ export function mergeFrustrationRows(rows: readonly FrustrationModelRow[]): Frus
 			if (!existing.models.includes(row.model)) existing.models.push(row.model);
 			continue;
 		}
-		const revision = classified ? (identity.revision ?? null) : null;
+		const revision = classified ? identity.revision : null;
 		// `4.5.0` → `4.5`, `5.0.0` → `5`.
 		const shortRevision = revision?.replace(/(?:\.0)+$/, "");
 		merged.set(key, {
 			key,
-			label: shortRevision ? [family, shortRevision].filter(Boolean).join(" ") : row.model,
-			modelClass: identity.class,
+			label: classified
+				? (identity.label ?? (shortRevision ? [family, shortRevision].filter(Boolean).join(" ") : row.model))
+				: row.model,
+			modelClass: identity.modelClass,
 			family,
 			revision,
 			models: [row.model],
