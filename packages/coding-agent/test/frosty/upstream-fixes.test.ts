@@ -8,6 +8,8 @@
  * - #23117: Kitty keyboard flags left active on exit in iTerm2 (`CSI = 0;1 u` reset when initial=0)
  * - #23128: `agents`/`claude` project walk canonicalizes symlinked `$HOME`
  * - #23340: Bounded `pendingShell` and `btwAside` terminal dock previews preserve live transcript rows
+ * - #23373: `/mcp list` honors user `enabledServers` override on project-disabled servers
+ * - #23390: ACP sessions propagate host `mcpManager` to `ToolSession` (`mcp://` reads and subagents)
  * - #23568: `grep` does not double-split semicolon list entries on whitespace
  * - #23574: Subagent provider abort with no error text does not falsely report `"Cancelled by caller"`
  * - Tokenizer resilience against non-iterable `message.content`
@@ -25,8 +27,12 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
 import { jsx } from "@oh-my-pi/pi-tui";
 import { createTestTerminal } from "@oh-my-pi/pi-tui/testing/terminal";
+import { getMCPConfigPath, getProjectDir, setProjectDir } from "@oh-my-pi/pi-utils";
 import { getProjectPathCandidates } from "../../src/discovery/agents";
 import { getProjectWalkDirs } from "../../src/discovery/helpers";
+import { McpProtocolHandler } from "../../src/internal-urls/mcp-protocol";
+import { MCPManager } from "../../src/mcp";
+import { MCPCommandController } from "../../src/modes/controllers/mcp-command-controller";
 import { buildPrewalkArgumentCompletions } from "../../src/slash-commands/builtin-completions";
 import { GrepTool } from "../../src/tools/grep";
 import { Dock } from "../../src/ui/shell/dock";
@@ -361,5 +367,96 @@ describe("upstream bug regressions fixed in frosty.omp", () => {
 		);
 		expect(customRes.aborted).toBe(true);
 		expect(customRes.abortReason).toBe("user cancelled");
+	});
+
+	it("#23373: /mcp list shows connected status for a project-disabled server force-enabled by user enabledServers", async () => {
+		const root = await fs.mkdtemp(path.join(os.tmpdir(), "frosty-23373-"));
+		const origAgentDir = process.env.PI_CODING_AGENT_DIR;
+		const origProjectDir = getProjectDir();
+		try {
+			const agentDir = path.join(root, "agent");
+			const projectDir = path.join(root, "project");
+			await fs.mkdir(projectDir, { recursive: true });
+			process.env.PI_CODING_AGENT_DIR = agentDir;
+			setProjectDir(projectDir);
+			const userConfigPath = getMCPConfigPath("user", projectDir);
+			const projectConfigPath = getMCPConfigPath("project", projectDir);
+			await fs.mkdir(path.dirname(userConfigPath), { recursive: true });
+			await fs.mkdir(path.dirname(projectConfigPath), { recursive: true });
+			await fs.writeFile(
+				projectConfigPath,
+				JSON.stringify({
+					mcpServers: {
+						github: { type: "http", url: "https://example.invalid/mcp", enabled: false },
+						disabledOnly: { type: "http", url: "https://example.invalid/off", enabled: false },
+					},
+				}),
+			);
+			await fs.writeFile(userConfigPath, JSON.stringify({ enabledServers: ["github"] }));
+
+			let renderedBody = "";
+			const controller = new MCPCommandController({
+				mcpManager: {
+					listServers: () => [],
+					getAllServerNames: () => ["github"],
+					getSource: () => undefined,
+					getBuiltinDrops: () => new Map(),
+					getConnectionStatus: (name: string) => (name === "github" ? "connected" : "disconnected"),
+					getServerRuntime: () => undefined,
+				},
+				showCommandReport: ({ body }: { title: string; body: () => unknown }) => {
+					const term = createTestTerminal(() => ({ main: [body() as any] }), { columns: 120, rows: 30 });
+					try {
+						renderedBody = term.screen().join("\n");
+					} finally {
+						term.dispose();
+					}
+				},
+				showError: (msg: string) => {
+					throw new Error(`Unexpected /mcp list error: ${msg}`);
+				},
+			} as any);
+
+			await controller.handle("/mcp list");
+			expect(renderedBody).toContain("github");
+			expect(renderedBody).toMatch(/github[^\n]*connected/);
+			expect(renderedBody).not.toMatch(/github[^\n]*inactive/);
+			expect(renderedBody).toMatch(/disabledOnly[^\n]*inactive/);
+		} finally {
+			setProjectDir(origProjectDir);
+			if (origAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+			else process.env.PI_CODING_AGENT_DIR = origAgentDir;
+			await fs.rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it("#23390: McpProtocolHandler resolves mcp:// via session.mcpManager when global MCPManager is unset (ACP)", async () => {
+		const prevGlobal = MCPManager.instance();
+		MCPManager.setInstance(undefined);
+		try {
+			const handler = new McpProtocolHandler();
+			const fakeManager = {
+				getConnectedServers: () => ["echo"],
+				getServerResources: (name: string) =>
+					name === "echo"
+						? { resources: [{ uri: "echo://hello", name: "hello", mimeType: "text/plain" }], templates: [] }
+						: undefined,
+				ensureServerResources: async () => {},
+				waitForPendingConnections: async () => {},
+				readServerResource: async (_server: string, uri: string) => ({
+					contents: [{ uri, mimeType: "text/plain", text: "from-acp-session-mcp" }],
+				}),
+			};
+			const url = Object.assign(new URL("mcp://echo://hello"), {
+				rawHost: "echo:",
+				rawPathname: "//hello",
+				rawSearch: "",
+				rawHash: "",
+			}) as any;
+			const res = await handler.resolve(url, { session: { mcpManager: fakeManager } as any });
+			expect(res.content).toBe("from-acp-session-mcp");
+		} finally {
+			MCPManager.setInstance(prevGlobal as any);
+		}
 	});
 });
