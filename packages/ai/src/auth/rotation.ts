@@ -642,7 +642,12 @@ export class RateLimits implements LimitsApi {
 			// lock out a healthy account after a failover sibling's 403 (#23357).
 			if (
 				!sessionCredential.explicit &&
-				this.#deps.blocks.isBlocked(provider, routing.providerKey, sessionCredential.index, routing.siblingBlockScopes)
+				this.#deps.blocks.isBlocked(
+					provider,
+					routing.providerKey,
+					sessionCredential.index,
+					routing.siblingBlockScopes,
+				)
 			) {
 				return this.#exhaustedOrgPolicyRotation(provider, sessionId, routing.siblingBlockScopes);
 			}
@@ -697,6 +702,18 @@ export class RateLimits implements LimitsApi {
 			const deleted = await this.#deps.pool.disable(target.id, disabledCause);
 			if (deleted) this.#resyncPool(provider);
 			return { switched: deleted && hasSibling };
+		}
+
+		if (target && target.credential.type === "api_key" && AIError.isExpiredOpenCodeGoApiKeyError(provider, error)) {
+			const disabledCause = message ?? "OpenCode Go API key has expired";
+			const disabled = this.#deps.pool.disableLiteralApiKey(
+				provider,
+				target.credential.key,
+				disabledCause,
+				target.id,
+			);
+			if (disabled) this.#resyncPool(provider);
+			return { switched: disabled && hasSibling };
 		}
 
 		if (target) await this.#markSuspectAndResync(provider, target.id, options?.signal);

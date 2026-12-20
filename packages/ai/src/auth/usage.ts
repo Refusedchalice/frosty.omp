@@ -477,6 +477,19 @@ export class UsageService implements UsageApi {
 				error: String(error),
 			});
 			if (error instanceof AIError.ProviderHttpError && (error.status === 401 || error.status === 403)) {
+				if (
+					request.credentialId !== undefined &&
+					request.credential.type === "api_key" &&
+					request.credential.apiKey &&
+					AIError.isExpiredOpenCodeGoApiKeyError(request.provider, error)
+				) {
+					this.#deps.pool.disableLiteralApiKey(
+						request.provider,
+						request.credential.apiKey,
+						error.message,
+						request.credentialId,
+					);
+				}
 				// Definitive auth failure (revoked key, lapsed subscription): purge
 				// the last-good report so #fetchUsageCached's failure branch can't
 				// keep rendering and ranking from stale quota the way it does for

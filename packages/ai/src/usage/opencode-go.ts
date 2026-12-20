@@ -88,13 +88,20 @@ function buildWindowLimit(descriptor: (typeof OPENCODE_GO_WINDOWS)[number], payl
 	};
 }
 
-async function readUpstreamErrorMessage(response: Response): Promise<string | undefined> {
+async function readUpstreamError(response: Response): Promise<{ message?: string; code?: string }> {
 	try {
 		const payload = (await response.json()) as unknown;
-		if (!isRecord(payload) || !isRecord(payload.error)) return undefined;
-		return typeof payload.error.message === "string" ? payload.error.message : undefined;
+		if (!isRecord(payload) || !isRecord(payload.error)) return {};
+		const message = typeof payload.error.message === "string" ? payload.error.message : undefined;
+		const code =
+			typeof payload.error.code === "string"
+				? payload.error.code
+				: typeof payload.error.type === "string"
+					? payload.error.type
+					: undefined;
+		return { message, code };
 	} catch {
-		return undefined;
+		return {};
 	}
 }
 
@@ -126,10 +133,11 @@ async function fetchOpenCodeGoUsage(params: UsageFetchParams, ctx: UsageFetchCon
 			// ok:null (unknown). Other non-ok statuses are transient — return
 			// null so the cached last-good report serves through them.
 			if (response.status === 401 || response.status === 403) {
-				const detail = await readUpstreamErrorMessage(response);
+				const { message: detail, code } = await readUpstreamError(response);
 				throw new ProviderHttpError(
 					`OpenCode Go usage endpoint returned ${response.status}${detail ? `: ${detail}` : ""}`,
 					response.status,
+					code ? { code } : undefined,
 				);
 			}
 			ctx.logger?.warn("OpenCode Go usage fetch failed", {

@@ -438,6 +438,70 @@ describe("ModelRegistry", () => {
 			expect(registry.find("opencode-go", "jev-1.13-free")?.baseUrl).toBe("https://opencode.ai/inference/systemone");
 			expect(registry.getProviderBaseUrl("opencode-go")).toBe("https://opencode.ai/inference/go/v1");
 		});
+
+		test("disables expired literal opencode-go keys on 401 api_key_expired and refreshes from valid sibling (#23032)", async () => {
+			await authStorage.credentials.set("opencode-go", [
+				{ type: "api_key", key: "sk-expired-1" },
+				{ type: "api_key", key: "sk-expired-2" },
+				{ type: "api_key", key: "oc_sk_valid" },
+			]);
+			const seenAuth: string[] = [];
+			let expiredServeStaleFirst = true;
+			const fetch: typeof globalThis.fetch = (async (input, init) => {
+				const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+				if (url !== "https://opencode.ai/inference/go/v1/models") {
+					return new Response("not found", { status: 404 });
+				}
+				const auth = new Headers(init?.headers).get("authorization") ?? "";
+				seenAuth.push(auth);
+				if (auth === "Bearer sk-expired-1" && expiredServeStaleFirst) {
+					return Response.json({
+						object: "list",
+						data: [{ id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash 1017", object: "model" }],
+					});
+				}
+				if (auth === "Bearer sk-expired-1" || auth === "Bearer sk-expired-2") {
+					return Response.json(
+						{
+							error: {
+								code: "api_key_expired",
+								message: "This API key has expired. Create a new API key in OpenCode Console.",
+							},
+						},
+						{ status: 401 },
+					);
+				}
+				if (auth === "Bearer oc_sk_valid") {
+					return Response.json({
+						object: "list",
+						data: [{ id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash 1214", object: "model" }],
+					});
+				}
+				return new Response("unauthorized", { status: 401 });
+			}) as typeof globalThis.fetch;
+
+			const registry = create(undefined, { fetch });
+			// Seed a stale credential-scoped cache row under the first expired key.
+			await registry.refreshProvider("opencode-go", "online");
+			expect(registry.find("opencode-go", "deepseek-v4.1-flash")?.name).toBe("DeepSeek V4.1 Flash 1017");
+
+			// Now the first two keys expire; refresh must disable them and resolve the valid sibling's catalog.
+			expiredServeStaleFirst = false;
+			seenAuth.length = 0;
+			await registry.refreshProvider("opencode-go", "online");
+
+			expect(seenAuth).toEqual(["Bearer sk-expired-1", "Bearer sk-expired-2", "Bearer oc_sk_valid"]);
+			expect(registry.find("opencode-go", "deepseek-v4.1-flash")?.name).toBe("DeepSeek V4.1 Flash 1214");
+			const remaining = authStorage.credentials.list("opencode-go");
+			expect(remaining).toHaveLength(1);
+			expect(remaining[0]?.credential).toEqual({ type: "api_key", key: "oc_sk_valid" });
+
+			// A runtime override returning 401 api_key_expired must never disable the stored valid key.
+			authStorage.keys.setRuntime("opencode-go", "sk-expired-1");
+			await registry.refreshProvider("opencode-go", "online");
+			expect(authStorage.credentials.list("opencode-go")).toHaveLength(1);
+			authStorage.keys.removeRuntime("opencode-go");
+		});
 	});
 
 	describe("provider compat overrides", () => {

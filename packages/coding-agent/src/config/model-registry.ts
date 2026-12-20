@@ -1,7 +1,12 @@
 import { deserialize, serialize } from "bun:jsc";
 import * as path from "node:path";
 import type { ApiKeyResolver, CredentialSource, FetchImpl, ResolvedApiKey, UsageProvider } from "@oh-my-pi/pi-ai";
-import { type AuthApiKeyOptions, type AuthPeekOptions, oauthAccountKey } from "@oh-my-pi/pi-ai/auth-storage";
+import {
+	type AuthApiKeyOptions,
+	type AuthPeekOptions,
+	isLiteralStoredApiKey,
+	oauthAccountKey,
+} from "@oh-my-pi/pi-ai/auth-storage";
 import { registerCustomApi, unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
 import { getProviderHooks, type ProviderHooks, setProviderHooks } from "@oh-my-pi/pi-ai/provider-hooks";
 import { registerOAuthProvider, unregisterOAuthProvider, unregisterOAuthProviders } from "@oh-my-pi/pi-ai/oauth";
@@ -9,7 +14,7 @@ import type { OAuthCredentials, OAuthLoginCallbacks } from "@oh-my-pi/pi-ai/oaut
 import { setCodexAttestationProvider } from "@oh-my-pi/pi-ai/providers/openai-codex-attestation";
 import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
 import { getEnvApiKey } from "@oh-my-pi/pi-ai/env-api-key";
-import { OAuthRefreshUnavailableError } from "@oh-my-pi/pi-ai/error";
+import { OAuthRefreshUnavailableError, parseOpenCodeGoExpiredApiKeyResponse } from "@oh-my-pi/pi-ai/error";
 import { serviceTierOffersByAccount } from "@oh-my-pi/pi-ai/types";
 import { wrapFetchForProxy } from "@oh-my-pi/pi-ai/utils/proxy";
 import type {
@@ -4031,11 +4036,16 @@ export class ModelRegistry {
 	): Promise<BuiltInDiscoveryResult> {
 		// Skip providers already handled by configured discovery (e.g. user-configured ollama with discovery.type)
 		const configuredDiscoveryProviders = new Set(this.#discoverableProviders.map(p => p.provider));
+		const opencodeGoSeeds = new WeakMap<
+			ModelManagerOptions<Api>,
+			{ descriptor: ProviderDescriptor; apiKey: string }
+		>();
 		const managerOptions = await this.#collectBuiltInModelManagerOptions(
 			strategy,
 			providerFilter,
 			configuredDiscoveryProviders,
 			credentialScoped,
+			opencodeGoSeeds,
 		);
 		const replaceRuntimeProviders = new Set<string>();
 		// With the last pass credential gone, there is no manager to return a
@@ -4084,14 +4094,24 @@ export class ModelRegistry {
 					)
 				: undefined;
 		const discoveries = await Promise.all(
-			pending.map(options =>
-				this.#discoverWithModelManager(
+			pending.map(options => {
+				const opencodeGoSeed = strategy !== "offline" ? opencodeGoSeeds.get(options) : undefined;
+				if (opencodeGoSeed) {
+					return this.#discoverOpenCodeGoWithKeyFallback(
+						opencodeGoSeed.descriptor,
+						opencodeGoSeed.apiKey,
+						strategy,
+						snapshots,
+						launchPass && tracksLaunchHit(options) ? launchPass : undefined,
+					);
+				}
+				return this.#discoverWithModelManager(
 					options,
 					strategy,
 					snapshots,
 					launchPass && tracksLaunchHit(options) ? launchPass : undefined,
-				),
-			),
+				);
+			}),
 		);
 		const writesAfter = getModelCacheWriteStats();
 		const rewrittenRows = writesAfter.payloadWrites - writesBefore.payloadWrites;
@@ -4198,11 +4218,12 @@ export class ModelRegistry {
 	#createDescriptorModelManagerOptions(
 		descriptor: ProviderDescriptor,
 		apiKey: string | undefined,
+		fetchOverride?: FetchImpl,
 	): ModelManagerOptions<Api> {
 		const discoveryConfig = {
 			apiKey: isDiscoveryBearerApiKey(apiKey) ? apiKey : undefined,
 			baseUrl: this.#descriptorBaseUrl(descriptor.providerId),
-			fetch: this.#discoveryFetch(descriptor.providerId),
+			fetch: fetchOverride ?? this.#discoveryFetch(descriptor.providerId),
 			// The models.dev catalog is shared across providers: one provider's proxy must not carry it.
 			catalogFetch: this.#fetch,
 		};
@@ -4220,6 +4241,7 @@ export class ModelRegistry {
 		providerFilter: ReadonlySet<string> | undefined,
 		configuredDiscoveryProviders: ReadonlySet<string>,
 		credentialScoped: CredentialScopedCacheDiscovery | undefined,
+		opencodeGoSeeds?: WeakMap<ModelManagerOptions<Api>, { descriptor: ProviderDescriptor; apiKey: string }>,
 	): Promise<ModelManagerOptions<Api>[]> {
 		const specialProviderDescriptors: Array<{
 			providerId: string;
@@ -4320,7 +4342,11 @@ export class ModelRegistry {
 			const descriptor = standardProviderDescriptors[i];
 			const apiKey = standardProviderKeys[i];
 			if (isAuthenticated(apiKey) || this.#canUseDescriptorWithoutAuth(descriptor)) {
-				options.push(this.#createDescriptorModelManagerOptions(descriptor, apiKey));
+				const managerOption = this.#createDescriptorModelManagerOptions(descriptor, apiKey);
+				if (descriptor.providerId === "opencode-go" && isDiscoveryBearerApiKey(apiKey)) {
+					opencodeGoSeeds?.set(managerOption, { descriptor, apiKey });
+				}
+				options.push(managerOption);
 			}
 		}
 
@@ -4430,6 +4456,87 @@ export class ModelRegistry {
 			return true;
 		startup.launch.hits.delete(providerId);
 		return false;
+	}
+
+	async #disableExpiredOpenCodeGoLiteralKey(apiKey: string, disabledCause: string): Promise<boolean> {
+		if (!isLiteralStoredApiKey(apiKey)) return false;
+		if (this.authStorage.keys.source("opencode-go", { env: "aliases" })?.kind !== "api_key") return false;
+		const rows = this.authStorage.credentials.list("opencode-go");
+		const match =
+			rows.find(
+				row =>
+					row.credential.type === "api_key" &&
+					row.credential.source === "login" &&
+					isLiteralStoredApiKey(row.credential.key) &&
+					row.credential.key === apiKey,
+			) ??
+			rows.find(
+				row =>
+					row.credential.type === "api_key" &&
+					isLiteralStoredApiKey(row.credential.key) &&
+					row.credential.key === apiKey,
+			);
+		if (!match) return false;
+		return this.authStorage.credentials.disable(match.id, disabledCause);
+	}
+
+	async #discoverOpenCodeGoWithKeyFallback(
+		descriptor: ProviderDescriptor,
+		initialApiKey: string,
+		strategy: ModelRefreshStrategy,
+		snapshots: ReadonlyMap<string, CacheEntry<Api>> | undefined,
+		startup: StartupModelCachePass | undefined,
+	): Promise<BuiltInDiscoveryResult> {
+		const baseFetch = this.#discoveryFetch("opencode-go");
+		const triedKeys = new Set<string>([initialApiKey]);
+		let currentKey = initialApiKey;
+		const maxAttempts = Math.max(1, this.authStorage.credentials.list("opencode-go").length + 1);
+		for (let attempt = 0; attempt < maxAttempts; attempt++) {
+			let expiredCause: string | undefined;
+			const observingFetch: FetchImpl = async (input, init) => {
+				const response = await baseFetch(input, init);
+				if (response.status === 401 && expiredCause === undefined) {
+					expiredCause = await parseOpenCodeGoExpiredApiKeyResponse(response);
+				}
+				return response;
+			};
+			const attemptOptions = this.#createDescriptorModelManagerOptions(descriptor, currentKey, observingFetch);
+			const discovery = await this.#discoverWithModelManager(attemptOptions, strategy, snapshots, startup);
+			if (expiredCause === undefined) {
+				return discovery;
+			}
+			const disabled = await this.#disableExpiredOpenCodeGoLiteralKey(currentKey, expiredCause);
+			if (!disabled) {
+				return discovery;
+			}
+			const nextKey = await this.#resolveBuiltInDiscoveryApiKey(
+				"opencode-go",
+				strategy,
+				undefined,
+				descriptor.dynamicModelsAuthoritative ?? false,
+			);
+			if (isAuthenticated(nextKey) && isDiscoveryBearerApiKey(nextKey) && !triedKeys.has(nextKey)) {
+				triedKeys.add(nextKey);
+				currentKey = nextKey;
+				continue;
+			}
+			// Every stored OpenCode Go key was expired and disabled: do not serve the
+			// disabled key's stale cache; surface a single actionable auth failure (#23032).
+			this.#providerDiscoveryStates.set("opencode-go", {
+				provider: "opencode-go",
+				status: "unauthenticated",
+				optional: false,
+				stale: true,
+				models: [],
+				error: expiredCause,
+			});
+			return {
+				models: [],
+				authoritativeProviders: new Set(),
+				replaceRuntimeProviders: new Set(["opencode-go"]),
+			};
+		}
+		return { models: [], authoritativeProviders: new Set(), replaceRuntimeProviders: new Set() };
 	}
 
 	async #discoverWithModelManager(

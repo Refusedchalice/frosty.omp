@@ -543,6 +543,38 @@ describe("AuthStorage usage cache: explicit invalidation", () => {
 		expect(storage.usage.authRejection("opencode-go", 4)).toBeUndefined();
 	});
 
+	it("disables only matching literal opencode-go keys on 401 api_key_expired while keeping sibling and command-ref keys (#23032)", async () => {
+		const provider = fakeProvider("opencode-go", async params => {
+			if (params.credential.apiKey === "sk-expired-literal" || params.credential.apiKey === "resolved-cmd-expired") {
+				throw new ProviderHttpError("OpenCode Go usage endpoint returned 401: This API key has expired.", 401, {
+					code: "api_key_expired",
+				});
+			}
+			return { provider: params.provider, fetchedAt: Date.now(), limits: [] };
+		});
+		const rows = [
+			apiKeyRow(7, "opencode-go", "sk-expired-literal"),
+			apiKeyRow(8, "opencode-go", "!read-expired"),
+			apiKeyRow(31, "opencode-go", "oc_sk_valid"),
+		];
+		const { storage } = await setup(
+			{
+				provider,
+				configValueResolver: async (ref: string) => (ref === "!read-expired" ? "resolved-cmd-expired" : ref),
+			},
+			rows,
+		);
+
+		const reports = await storage.usage.reports({ provider: "opencode-go" });
+		expect(reports).toHaveLength(1);
+		expect(reports?.[0]?.metadata?.credentialId).toBe(31);
+		// Only the matching literal stored key (id 7) is disabled; the !command ref (id 8) and valid sibling (id 31) remain.
+		expect(storage.credentials.list("opencode-go").map(row => row.id)).toEqual([8, 31]);
+		expect(rows[0]?.disabledCause).toContain("This API key has expired");
+		expect(rows[1]?.disabledCause).toBeNull();
+		expect(rows[2]?.disabledCause).toBeNull();
+	});
+
 	it("shares an in-flight failure across invalidation and concurrent usage consumers", async () => {
 		const { provider, started, release, state } = gatedProvider();
 		const { storage } = await setup({ provider });

@@ -1,6 +1,6 @@
 import { authPolicyFor } from "@oh-my-pi/pi-catalog/compat/auth";
 import { providerPauseReason, providerPauseRevision } from "../registry/oauth";
-import { logger } from "@oh-my-pi/pi-utils";
+import { $envExact, logger } from "@oh-my-pi/pi-utils";
 import { credentialDataMatches, resolveCredentialIdentityKey, serializeCredential } from "./sqlite-credential-store";
 import type { BlockStoreHealth } from "./blocks";
 import type { AccountPolicies } from "./policy";
@@ -40,6 +40,11 @@ export function redactCredentialForWire(credential: AuthCredential): SnapshotCre
 	if (credential.type === "api_key") return credential;
 	const { kiroClientSecret: _kiroClientSecret, dpopKey: _dpopKey, ...withoutSecrets } = credential;
 	return { ...withoutSecrets, refresh: REMOTE_REFRESH_SENTINEL };
+}
+
+/** True when `key` is stored verbatim (not a `!command` or active env-var reference). */
+export function isLiteralStoredApiKey(key: string): boolean {
+	return key.length > 0 && !key.startsWith("!") && !$envExact(key);
 }
 
 /** One stored credential row as cached in memory. */
@@ -577,6 +582,24 @@ export class CredentialPool implements CredentialsApi {
 		const index = entries.findIndex(entry => entry.id === id);
 		if (index === -1) return false;
 		return this.#tryDisableCredentialAtIfMatches(provider, index, expected, disabledCause);
+	}
+
+	/**
+	 * Disable ONLY a stored literal API key whose verbatim `key` matches `apiKey`
+	 * (never a `!command` or env-var reference). When `preferredId` is set, only
+	 * that row is considered (#23032).
+	 */
+	disableLiteralApiKey(provider: string, apiKey: string, disabledCause: string, preferredId?: number): boolean {
+		if (!isLiteralStoredApiKey(apiKey)) return false;
+		const entries = this.entries(provider);
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i]!;
+			if (preferredId !== undefined && entry.id !== preferredId) continue;
+			if (entry.credential.type !== "api_key") continue;
+			if (!isLiteralStoredApiKey(entry.credential.key) || entry.credential.key !== apiKey) continue;
+			return this.#tryDisableCredentialAtIfMatches(provider, i, entry.credential, disabledCause);
+		}
+		return false;
 	}
 
 	emitDisabled(event: CredentialDisabledEvent): void {

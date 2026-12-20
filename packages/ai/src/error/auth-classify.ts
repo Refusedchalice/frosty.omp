@@ -91,6 +91,51 @@ export function isAnthropicOAuthOrganizationDenial(provider: string, error: unkn
 	);
 }
 
+const EXPIRED_OPENCODE_GO_API_KEY_PATTERN = /\bapi_key_expired\b|\bThis API key has expired\b/i;
+
+/**
+ * Whether OpenCode Go definitively rejected the supplied API key as expired
+ * (`401 api_key_expired`). An expired key cannot be renewed in place, so only
+ * the matching literal stored credential may be disabled safely (#23032).
+ */
+export function isExpiredOpenCodeGoApiKeyError(provider: string, error: unknown): boolean {
+	if (provider !== "opencode-go") return false;
+	const { status: httpStatus, message } = upstreamFailure(error);
+	if (httpStatus !== undefined && httpStatus !== 401) return false;
+	if (error instanceof ProviderHttpError && error.code === "api_key_expired") return true;
+	if (typeof error === "object" && error !== null && "code" in error && error.code === "api_key_expired") {
+		return true;
+	}
+	return httpStatus === 401 && message !== undefined && EXPIRED_OPENCODE_GO_API_KEY_PATTERN.test(message);
+}
+
+/**
+ * Inspect a 401 HTTP response from OpenCode Go (cloning it so callers can still
+ * read the body) and return the upstream detail message if it reports
+ * `api_key_expired` (#23032).
+ */
+export async function parseOpenCodeGoExpiredApiKeyResponse(response: Response): Promise<string | undefined> {
+	if (response.status !== 401) return undefined;
+	try {
+		const payload = (await response.clone().json()) as unknown;
+		if (typeof payload !== "object" || payload === null) return undefined;
+		const errorObj = (payload as { error?: unknown }).error;
+		if (typeof errorObj !== "object" || errorObj === null) return undefined;
+		const { code, type, message } = errorObj as { code?: unknown; type?: unknown; message?: unknown };
+		const errorCode = typeof code === "string" ? code : typeof type === "string" ? type : undefined;
+		const detail = typeof message === "string" && message.trim().length > 0 ? message.trim() : undefined;
+		if (
+			errorCode === "api_key_expired" ||
+			(detail !== undefined && EXPIRED_OPENCODE_GO_API_KEY_PATTERN.test(detail))
+		) {
+			return detail ?? "OpenCode Go API key has expired (api_key_expired)";
+		}
+		return undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * Whether an upstream failure should retry through the credential resolver: a
  * typed token-refresh request, a hard `401`, a `403` (token valid but access
