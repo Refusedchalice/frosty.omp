@@ -32,6 +32,7 @@ import { roleDefaultModels } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { resolveBareVariantSelector, resolveVariantSelector } from "@oh-my-pi/pi-catalog/compat/collapse";
 import { cascadeRulesRevision, catalogAxisProviders } from "@oh-my-pi/pi-catalog/compat/cascade";
 import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
+import { isRetiredProvider } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { providerEntry } from "@oh-my-pi/pi-catalog/compat/providers";
 import { collapseVariantId, stripThinkingVariantSuffix } from "@oh-my-pi/pi-catalog/compat/taxonomy";
 import { modelMatchesHost } from "@oh-my-pi/pi-catalog/hosts";
@@ -868,6 +869,12 @@ function isProviderLockedCrossMatch(pattern: string, matchedModel: Model<Api>): 
 	// lock below unchanged.
 	if (!getBundledModelSlice(matchedModel.provider.toLowerCase()).length) {
 		return false;
+	}
+	// Retired first-party providers (e.g. `anthropic`) still lock their
+	// prefix so legacy configs cannot silently re-bind onto an aggregator's
+	// same-named model (like `openrouter/anthropic/claude-opus-5`).
+	if (isRetiredProvider(provider)) {
+		return true;
 	}
 	// Case- and revision-spelling-insensitive on both halves: the surrounding
 	// matcher lowercases the selector before comparing ids, and

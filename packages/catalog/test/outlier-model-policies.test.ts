@@ -33,7 +33,6 @@ test("api-level kinds and chat providers' grounding capability", () => {
 	expect(probe("web", "web-search").kind).toBe("search");
 	const grounding = [
 		["google", "google-generative-ai", "gemini"],
-		["anthropic", "anthropic-messages", "anthropic"],
 		["openai-codex", "openai-codex-responses", "codex"],
 		["xai", "openai-responses", "xai"],
 		["xai-oauth", "openai-responses", "xai"],

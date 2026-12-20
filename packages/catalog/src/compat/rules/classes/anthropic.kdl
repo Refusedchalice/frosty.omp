@@ -167,7 +167,7 @@ class "anthropic" {
 	// effective URLs are checked at request time. Stencil Cloud passes the beta
 	// to the Claude API; its rows declare the endpoint (`remoteCompaction`) only
 	// when Cloud's roster lists the `compaction` capability.
-	on "anthropic" "google-vertex" "amazon-bedrock" "bedrock-mantle" "stencil" {
+	on "google-vertex" "amazon-bedrock" "bedrock-mantle" "stencil" {
 		on-api "anthropic-messages" {
 			family "fable" {
 				revision ">=5" {
@@ -196,32 +196,6 @@ class "anthropic" {
 			}
 			models "claude-mythos-preview" {
 				supports-server-compaction #true
-			}
-		}
-	}
-	// Sonnet 4.5 and newer end generation with `model_context_window_exceeded`
-	// when prompt + max_tokens overruns the window, instead of a 400, so the
-	// full output cap can be requested without sizing the prompt. Verified for
-	// the Claude API only:
-	// https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons#model-context-window-exceeded
-	on "anthropic" {
-		revision ">=4.5" {
-			stops-output-at-context-window #true
-		}
-	}
-	// Message threads (`message-threads-2026-08-12`) keep the conversation on
-	// the server so later turns send only new messages. Claude 4.5 and newer
-	// support them on the Claude API; the transport checks the effective URL
-	// per request because `ANTHROPIC_BASE_URL` / Foundry reroutes leave this
-	// flag stale. Vertex and Bedrock do not support them.
-	// https://platform.claude.com/docs/en/build-with-claude/message-threads
-	on "anthropic" {
-		on-api "anthropic-messages" {
-			revision ">=4.5" {
-				supports-message-threads #true
-			}
-			models "claude-mythos-preview" {
-				supports-message-threads #true
 			}
 		}
 	}
@@ -270,7 +244,7 @@ class "anthropic" {
 			thinking-prefix-binding #true
 		}
 	}
-	on "anthropic" "cloudflare-ai-gateway" "google-vertex" {
+	on "cloudflare-ai-gateway" "google-vertex" {
 		family "fable" {
 			revision ">=5" {
 				supports-mid-conversation-system #true
@@ -313,7 +287,7 @@ class "anthropic" {
 	// "updates"` (beta thinking-display-updates-2026-08-18): Fable 5.x, Mythos
 	// 5.1/5.2, Opus 5.5 and Sonnet 5.5 write them.
 	// https://platform.claude.com/docs/en/build-with-claude/thinking#progress-updates
-	on "anthropic" "cloudflare-ai-gateway" {
+	on "cloudflare-ai-gateway" {
 		family "fable" {
 			revision ">=5" {
 				supports-mid-conversation-tool-changes #true
@@ -370,7 +344,7 @@ class "anthropic" {
 	on "aimlapi" "gitlab-duo" "kilo" "nanogpt" "venice" {
 		thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 	}
-	on "amazon-bedrock" "anthropic" "cloudflare-ai-gateway" "github-copilot" "gitlab-duo" \
+	on "amazon-bedrock" "cloudflare-ai-gateway" "github-copilot" "gitlab-duo" \
 		"google-vertex" "opencode-zen" "snowflake" "vercel-ai-gateway" "zenmux" {
 		family "sonnet" {
 			revision ">=3.7 <4.6" {
@@ -378,7 +352,7 @@ class "anthropic" {
 			}
 		}
 	}
-	on "amazon-bedrock" "anthropic" "cloudflare-ai-gateway" "github-copilot" "gitlab-duo" \
+	on "amazon-bedrock" "cloudflare-ai-gateway" "github-copilot" "gitlab-duo" \
 		"google-vertex" "opencode-go" "opencode-zen" "snowflake" "vercel-ai-gateway" {
 		family "haiku" {
 			thinking-mode "budget"
@@ -392,7 +366,7 @@ class "anthropic" {
 			}
 		}
 	}
-	on "amazon-bedrock" "anthropic" "cloudflare-ai-gateway" "github-copilot" "gitlab-duo" \
+	on "amazon-bedrock" "cloudflare-ai-gateway" "github-copilot" "gitlab-duo" \
 		"google-vertex" "opencode-zen" "snowflake" "vercel-ai-gateway" "zenmux" {
 		family "opus" {
 			revision ">=4.5 <4.6" {
@@ -400,7 +374,7 @@ class "anthropic" {
 			}
 		}
 	}
-	on "amazon-bedrock" "anthropic" "cloudflare-ai-gateway" "github-copilot" "google-vertex" \
+	on "amazon-bedrock" "cloudflare-ai-gateway" "github-copilot" "google-vertex" \
 		"opencode-zen" "openrouter" "snowflake" "vercel-ai-gateway" "zenmux" {
 		family "opus" {
 			revision ">=4.6 <4.7" {
@@ -408,13 +382,13 @@ class "anthropic" {
 			}
 		}
 	}
-	on "amazon-bedrock" "anthropic" "cloudflare-ai-gateway" "github-copilot" "google-vertex" \
+	on "amazon-bedrock" "cloudflare-ai-gateway" "github-copilot" "google-vertex" \
 		"opencode-go" "opencode-zen" "snowflake" "vercel-ai-gateway" "zenmux" {
 		revision ">=4.7" {
 			thinking-mode "anthropic-adaptive"
 		}
 	}
-	on "amazon-bedrock" "anthropic" "cloudflare-ai-gateway" "opencode-zen" "vercel-ai-gateway" \
+	on "amazon-bedrock" "cloudflare-ai-gateway" "opencode-zen" "vercel-ai-gateway" \
 		"zenmux" {
 		family "opus" {
 			revision ">=4 <4.5" {
@@ -439,13 +413,13 @@ class "anthropic" {
 			}
 		}
 	}
-	on "anthropic" "cloudflare-ai-gateway" "github-copilot" "google-vertex" "opencode-go" \
+	on "cloudflare-ai-gateway" "github-copilot" "google-vertex" "opencode-go" \
 		"opencode-zen" "openrouter" "snowflake" "vercel-ai-gateway" "zenmux" {
 		revision ">=4.7" {
 			thinking-efforts "low" "medium" "high" "xhigh" "max"
 		}
 	}
-	on "anthropic" "cloudflare-ai-gateway" "github-copilot" "google-vertex" "opencode-zen" \
+	on "cloudflare-ai-gateway" "github-copilot" "google-vertex" "opencode-zen" \
 		"snowflake" "vercel-ai-gateway" "zenmux" {
 		family "sonnet" {
 			revision ">=4.6 <5" {
@@ -454,131 +428,6 @@ class "anthropic" {
 		}
 		revision ">=4.6 <4.7" {
 			thinking-mode "anthropic-adaptive"
-		}
-	}
-	// Reviewed catalog-metadata corrections (stale upstream pricing/limits).
-	on "anthropic" {
-		family "opus" {
-			revision "=4.5" {
-				// stencil.so reports 3x the correct cache pricing.
-				cost-patch {
-					cache-read 0.5
-					cache-write 6.25
-				}
-			}
-		}
-		// Anthropic's /v1/models omits token limits and pricing for the
-		// Fable/Mythos generation; pin the model-card values. It omits
-		// reasoning and vision too, so a row models.dev has not catalogued yet
-		// (Fable 5.2 at launch) would materialize text-only and non-reasoning;
-		// every Fable/Mythos model thinks adaptively and reads images.
-		family "fable" {
-			thinking-upgrade-neutral #true
-			input-modalities "text" "image"
-			cost-patch {
-				input 10.0
-				output 50.0
-				cache-read 1.0
-				cache-write 12.5
-			}
-			// Fable 5.1 cut cache reads to $0.25/MTok, 0.025x input, a 75% rate
-			// unique to the 5.1 generation; Fable 5 stays at the 0.1x family
-			// default. https://www.anthropic.com/claude/fable
-			//
-			// `cost-patch` is an object axis, so the winning rule supplies the
-			// whole payload rather than merging field-wise over the family
-			// patch above. Restate input/output/cache-write, or a
-			// discovery-sourced 5.1 row (Anthropic's /v1/models omits pricing)
-			// would keep only the cache-read correction.
-			revision "=5.1" {
-				cost-patch {
-					input 10.0
-					output 50.0
-					cache-read 0.25
-					cache-write 12.5
-				}
-			}
-			// Fable 5.2 cut input/output to $8/$40 and keeps the 0.025x
-			// cache-read multiplier ($0.20/MTok).
-			// https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2#pricing
-			revision "=5.2" {
-				cost-patch {
-					input 8.0
-					output 40.0
-					cache-read 0.2
-					cache-write 10.0
-				}
-			}
-			limits-patch {
-				context-window 1000000
-				max-tokens 128000
-			}
-		}
-		// /v1/models reports neither reasoning, vision, pricing nor limits for
-		// Haiku 5.5, so a discovered row would materialize as a text-only,
-		// unpriced, non-reasoning model; pin the model card. Prompts over 100K
-		// input tokens bill the whole request at the long-context rates.
-		// https://platform.claude.com/docs/en/models/haiku-5-5/overview
-		family "haiku" {
-			revision ">=5.5 <6" {
-				thinking-upgrade-neutral #true
-				input-modalities "text" "image"
-				cost-patch {
-					input 0.1
-					output 0.5
-					cache-read 0.01
-					cache-write 0.125
-				}
-				long-context-cost {
-					input-threshold 100000
-					input 0.5
-					output 2.5
-					cache-read 0.05
-					cache-write 0.625
-				}
-				limits-patch {
-					context-window 1000000
-					max-tokens 128000
-				}
-			}
-		}
-		family "mythos" {
-			thinking-upgrade-neutral #true
-			input-modalities "text" "image"
-			cost-patch {
-				input 10.0
-				output 50.0
-				cache-read 1.0
-				cache-write 12.5
-			}
-			// Mythos 5.1 shares Fable 5.1's 0.025x cache-read rate ($0.25/MTok);
-			// Mythos 5 stays at the 0.1x family default.
-			// https://platform.claude.com/docs/en/about-claude/pricing
-			//
-			// `cost-patch` is an object axis, so the winning rule supplies the
-			// whole payload rather than merging field-wise over the family
-			// patch above (same shape as the fable `=5.1` override).
-			revision "=5.1" {
-				cost-patch {
-					input 10.0
-					output 50.0
-					cache-read 0.25
-					cache-write 12.5
-				}
-			}
-			// Mythos 5.2 shares Fable 5.2's specs and pricing.
-			revision "=5.2" {
-				cost-patch {
-					input 8.0
-					output 40.0
-					cache-read 0.2
-					cache-write 10.0
-				}
-			}
-			limits-patch {
-				context-window 1000000
-				max-tokens 128000
-			}
 		}
 	}
 	on "amazon-bedrock" {

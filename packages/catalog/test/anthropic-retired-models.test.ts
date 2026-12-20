@@ -1,45 +1,55 @@
-import { expect, test } from "bun:test";
-import { getBundledModels, getBundledModelSlice } from "@oh-my-pi/pi-catalog/models";
-import { filterModelsDevCatalogRows } from "@oh-my-pi/pi-catalog/provider-models/models-dev-policies";
-import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import { describe, expect, test } from "bun:test";
+import { authPolicyFor, authProviders } from "@oh-my-pi/pi-catalog/compat/auth";
+import { isRetiredProvider, retiredProviders } from "@oh-my-pi/pi-catalog/compat/behavior";
+import { providerEntry } from "@oh-my-pi/pi-catalog/compat/providers";
+import {
+	getBundledModel,
+	getBundledModels,
+	getBundledModelSlice,
+	getBundledProviders,
+	isGeneratedProvider,
+} from "@oh-my-pi/pi-catalog/models";
+import { MODELS_DEV_PROVIDER_DESCRIPTORS, PROVIDER_DESCRIPTORS } from "@oh-my-pi/pi-catalog/provider-models";
 
-function anthropicModel(id: string, provider = "anthropic"): ModelSpec<"anthropic-messages"> {
-	return {
-		id,
-		name: id,
-		api: "anthropic-messages",
-		provider,
-		baseUrl: "https://api.anthropic.com",
-		reasoning: false,
-		input: ["text", "image"],
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 200_000,
-		maxTokens: 8_192,
-	};
-}
+describe("direct Anthropic provider retirement", () => {
+	test("marks anthropic as retired and removes it from bundled providers and models", () => {
+		expect(isRetiredProvider("anthropic")).toBe(true);
+		expect(retiredProviders()).toContain("anthropic");
+		expect(getBundledProviders()).not.toContain("anthropic");
+		expect(isGeneratedProvider("anthropic")).toBe(false);
+		expect(getBundledModels("anthropic")).toEqual([]);
+		expect(getBundledModelSlice("anthropic")).toEqual([]);
+		expect(getBundledModel("anthropic", "claude-sonnet-4-6")).toBeUndefined();
+		expect(getBundledModel("anthropic", "claude-opus-5-5")).toBeUndefined();
+	});
 
-test("drops retired Anthropic API snapshots including claude-sonnet-4-5 while keeping active ones and other hosts (#22981)", () => {
-	const models = filterModelsDevCatalogRows([
-		anthropicModel("claude-3-5-sonnet-20240620"),
-		anthropicModel("claude-3-haiku-20240307"),
-		anthropicModel("claude-sonnet-4-0"),
-		anthropicModel("claude-opus-4-1-20250805"),
-		anthropicModel("claude-3-5-sonnet-20241022"),
-		anthropicModel("claude-sonnet-4-5"),
-		anthropicModel("claude-sonnet-4-5-20250929"),
-		anthropicModel("claude-sonnet-4-6"),
-		anthropicModel("claude-3-5-sonnet-20240620", "amazon-bedrock"),
-	]);
+	test("removes anthropic and anthropic-long-lived from auth, catalog entries, and discovery descriptors", () => {
+		const authIds = authProviders().map(provider => provider.id);
+		expect(authIds).not.toContain("anthropic");
+		expect(authIds).not.toContain("anthropic-long-lived");
+		expect(authPolicyFor("anthropic")).toBeUndefined();
+		expect(authPolicyFor("anthropic-long-lived")).toBeUndefined();
+		expect(providerEntry("anthropic")).toBeUndefined();
+		expect(PROVIDER_DESCRIPTORS.some(descriptor => descriptor.providerId === "anthropic")).toBe(false);
+		expect(MODELS_DEV_PROVIDER_DESCRIPTORS.some(descriptor => descriptor.providerId === "anthropic")).toBe(false);
+	});
 
-	expect(models.map(model => `${model.provider}/${model.id}`)).toEqual([
-		"anthropic/claude-sonnet-4-6",
-		"amazon-bedrock/claude-3-5-sonnet-20240620",
-	]);
-
-	// Bundled Anthropic catalog excludes retired Sonnet 4.5 rows so `--model sonnet` resolves to an active Sonnet (#22981)
-	const bundledIds = getBundledModels("anthropic").map(m => m.id);
-	expect(bundledIds).not.toContain("claude-sonnet-4-5");
-	expect(bundledIds).not.toContain("claude-sonnet-4-5-20250929");
-	expect(bundledIds).toContain("claude-sonnet-4-6");
-	expect(getBundledModelSlice("anthropic").map(m => m.id)).not.toContain("claude-sonnet-4-5");
+	test("preserves non-Anthropic anthropic-messages providers and third-party gateways", () => {
+		for (const provider of [
+			"zai",
+			"minimax",
+			"minimax-code",
+			"opencode-zen",
+			"openrouter",
+			"amazon-bedrock",
+			"google-vertex",
+			"gitlab-duo",
+		]) {
+			expect(isRetiredProvider(provider)).toBe(false);
+			expect(getBundledProviders()).toContain(provider);
+			expect(getBundledModels(provider).length).toBeGreaterThan(0);
+		}
+		expect(getBundledModels("zai").some(model => model.api === "anthropic-messages")).toBe(true);
+		expect(getBundledModels("minimax").some(model => model.api === "anthropic-messages")).toBe(true);
+	});
 });

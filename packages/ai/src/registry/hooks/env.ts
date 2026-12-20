@@ -3,9 +3,8 @@
  * than a fixed variable list (Foundry mode, AWS credential chains, Vertex ADC).
  */
 import * as fs from "node:fs";
-import { $env, $pickenv } from "@oh-my-pi/pi-utils";
+import { $env } from "@oh-my-pi/pi-utils";
 import { userAdcPath } from "../../providers/google-auth";
-import { isFoundryEnabled } from "../../utils/foundry";
 import { resolveAwsRegistryApiKey } from "../aws";
 import { AUTHENTICATED_SENTINEL } from "../types";
 import type { EnvHook } from "./types";
@@ -21,11 +20,6 @@ function hasVertexAdcCredentials(): boolean {
 }
 
 export const ENV_HOOKS: Record<string, EnvHook> = {
-	// Foundry mode optionally switches Anthropic auth to enterprise gateway credentials.
-	"anthropic-foundry": () =>
-		isFoundryEnabled()
-			? $pickenv("ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
-			: $pickenv("ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"),
 	// Amazon Bedrock accepts bearer tokens, IAM keys, profiles, ECS/IRSA credential chains.
 	"aws-bedrock": () => resolveAwsRegistryApiKey({ allowSkipAuth: true }),
 	"aws-bedrock-mantle": () => resolveAwsRegistryApiKey(),

@@ -111,8 +111,8 @@ describe("simple request stopSequences and frequencyPenalty projection", () => {
 			id: "claude-sonnet-4-5",
 			name: "Claude Sonnet 4.5",
 			api: "anthropic-messages",
-			provider: "anthropic",
-			baseUrl: "https://api.anthropic.com",
+			provider: "cloudflare-ai-gateway",
+			baseUrl: "https://gateway.ai.cloudflare.com/v1/acc/gw/anthropic",
 			reasoning: true,
 		});
 
@@ -120,7 +120,7 @@ describe("simple request stopSequences and frequencyPenalty projection", () => {
 			model,
 			"/v1/messages",
 			{
-				model: "anthropic/claude-sonnet-4-5",
+				model: "cloudflare-ai-gateway/claude-sonnet-4-5",
 				max_tokens: 64,
 				messages: [{ role: "user", content: "hi" }],
 				stop_sequences: ["\n\nHuman:"],

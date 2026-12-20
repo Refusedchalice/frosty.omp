@@ -23,8 +23,8 @@ export async function runDoctorChecks(): Promise<DoctorCheck[]> {
 
 	// Check API keys
 	const apiKeys = [
-		{ name: "ANTHROPIC_API_KEY", description: "Anthropic API" },
 		{ name: "OPENAI_API_KEY", description: "OpenAI API" },
+		{ name: "GEMINI_API_KEY", description: "Google Gemini API" },
 		{ name: "EXA_API_KEY", description: "Exa search" },
 	];
 

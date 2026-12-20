@@ -127,8 +127,6 @@ describe("Bedrock prompt-cache compat", () => {
 		["amazon-bedrock", "us.amazon.nova-lite-v1:0", undefined],
 		["bedrock-mantle", "openai.gpt-5.6-terra", undefined],
 		["openrouter", "us.anthropic.claude-opus-4-7", undefined],
-		// The direct provider keeps its established short/long policy.
-		["anthropic", "claude-opus-4-7", { short: 300, long: 3600 }],
 	])("Messages on %s serves %s with cache lifetime %o", (provider, id, promptCache) => {
 		expect(buildModel(bedrockMessagesSpec(provider, id)).promptCache).toEqual(promptCache);
 	});

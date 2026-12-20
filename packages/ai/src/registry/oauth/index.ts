@@ -9,6 +9,7 @@ import {
 	providerLoginWarning,
 	scheduledDisablesInEffect,
 } from "@oh-my-pi/pi-catalog/compat/auth";
+import { isRetiredProvider } from "@oh-my-pi/pi-catalog/compat/behavior";
 import type { CredentialsApi, OAuthRefreshReason } from "../../auth/types";
 import * as AIError from "../../error";
 import { jwtExpiryMs, NEVER_EXPIRES } from "../engine/common";
@@ -100,6 +101,9 @@ export function getOAuthProvider(id: OAuthProviderId): OAuthProviderInterface | 
  * takes the id back: that is the end user's choice.
  */
 export function providerPauseReason(provider: string): string | undefined {
+	if (isRetiredProvider(provider)) {
+		return `Provider "${provider}" is retired and removed in frosty.omp.`;
+	}
 	if (customOAuthProviders.has(provider) || unpausedProviders.has(provider)) return undefined;
 	return providerDisabledReason(provider);
 }

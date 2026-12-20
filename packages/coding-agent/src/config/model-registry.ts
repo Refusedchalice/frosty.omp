@@ -35,6 +35,7 @@ import type {
 import type { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
 import { litellmUsageProvider } from "@oh-my-pi/pi-ai/usage/litellm";
 import { buildDiscoveredModel, buildModel, nextBuildPriceChange } from "@oh-my-pi/pi-catalog/build";
+import { retiredProviders } from "@oh-my-pi/pi-catalog/compat/behavior";
 import {
 	cascadeRulesRevision,
 	catalogAxisProviders,
@@ -490,11 +491,15 @@ function tagModel<T>(row: Model<Api>, key: symbol, state: T): T {
 type ModifyModelsHook = (models: Model<Api>[], credentials: OAuthCredentials) => Model<Api>[];
 
 function getDisabledProviderIdsFromSettings(settingsInstance?: Settings): Set<string> {
+	const disabled = new Set<string>(retiredProviders());
 	try {
-		return new Set(cfgDisabledProviders.get(settingsInstance ?? settings));
+		for (const id of cfgDisabledProviders.get(settingsInstance ?? settings)) {
+			disabled.add(id);
+		}
 	} catch {
-		return new Set();
+		// Fall back to retired providers when settings are not yet initialized.
 	}
+	return disabled;
 }
 
 /**

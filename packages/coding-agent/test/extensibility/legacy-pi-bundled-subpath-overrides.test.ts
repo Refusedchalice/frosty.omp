@@ -104,8 +104,8 @@ export const observed = [mod.piEscapeRegexLiteral("a.b*c"), mod.piJoinPath("src"
 			keys: ["@oh-my-pi/pi-catalog", "@oh-my-pi/pi-catalog/provider-models"],
 			source: `const catalog = ${loader("@oh-my-pi/pi-catalog")};
 const providers = ${loader("@oh-my-pi/pi-catalog/provider-models")};
-const result = await catalog.createModelManager(providers.anthropicModelManagerOptions()).refresh("offline");
-export const observed = result.models.some(model => model.id === "claude-fable-5");`,
+const result = await catalog.createModelManager(providers.zaiModelManagerOptions()).refresh("offline");
+export const observed = result.models.some(model => model.id === "glm-5.3");`,
 			expected: true,
 		},
 		{

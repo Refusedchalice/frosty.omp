@@ -37,9 +37,9 @@ import {
 	isOfficialAnthropicApiUrl,
 	resolveAnthropicApiVersion,
 } from "@oh-my-pi/pi-catalog/compat/anthropic";
+import { isRetiredProvider } from "@oh-my-pi/pi-catalog/compat/behavior";
 import { fallbackCreditTargets } from "@oh-my-pi/pi-catalog/compat/fallback-credit";
 import { parseGitHubCopilotApiKey } from "@oh-my-pi/pi-catalog/wire/github-copilot";
-import { $env } from "@oh-my-pi/pi-utils";
 // The model decides whether to search and answers from its weights when a query
 // reads as stable knowledge; a search backend must always search.
 import searchInstruction from "../../../prompts/system/web-search-anthropic.md" with { type: "text" };
@@ -447,14 +447,13 @@ function parseResponse(response: AnthropicApiResponse): SearchResponse {
  * @throws {Error} If no Anthropic credentials are configured
  */
 export async function searchAnthropic(params: SearchParams): Promise<SearchResponse> {
-	const registryResolver = params.modelRegistry.resolver(params.model, params.sessionId);
-	const searchApiKey = params.model.provider === "anthropic" ? $env.ANTHROPIC_SEARCH_API_KEY : undefined;
-	const keyOrResolver: ApiKey = searchApiKey
-		? async context => {
-				if (context.error === undefined && !context.lastChance) return searchApiKey;
-				return (await registryResolver(context)) ?? searchApiKey;
-			}
-		: registryResolver;
+	if (isRetiredProvider(params.model.provider)) {
+		throw new SearchProviderError(
+			"anthropic",
+			`Provider "${params.model.provider}" is retired and removed in frosty.omp.`,
+		);
+	}
+	const keyOrResolver: ApiKey = params.modelRegistry.resolver(params.model, params.sessionId);
 	const accountId = params.authStorage.oauth.identity(params.model.provider, params.sessionId)?.accountId;
 	const parsed = params.parsedQuery ?? parseSearchQuery(params.query);
 	const plan = planQuery(params.query, parsed);
@@ -516,13 +515,8 @@ export class AnthropicProvider extends SearchProvider {
 	readonly label = "Anthropic";
 
 	isAvailable(authStorage: AuthStorage, model?: Model<Api>): Promise<boolean> | boolean {
-		if (model) {
-			return (
-				authStorage.keys.source(model.provider) !== undefined ||
-				(model.provider === "anthropic" && Boolean($env.ANTHROPIC_SEARCH_API_KEY))
-			);
-		}
-		return Boolean($env.ANTHROPIC_SEARCH_API_KEY) || authStorage.keys.source("anthropic") !== undefined;
+		if (!model || isRetiredProvider(model.provider)) return false;
+		return authStorage.keys.source(model.provider) !== undefined;
 	}
 
 	search(params: SearchParams): Promise<SearchResponse> {

@@ -11,7 +11,6 @@ import type { ResetUsageAccount } from "../../modes/view-model/overlays/reset-us
 import { summarizeUsageResetCredits } from "../../session/usage-display";
 
 const CODEX_PROVIDER_ID = "openai-codex";
-const CLAUDE_PROVIDER_ID = "anthropic";
 const STENCIL_PROVIDER_ID = "stencil";
 
 /** Strip control characters and fold line breaks so stored or provider text stays on one line. */
@@ -19,12 +18,9 @@ export function oneLine(value: string): string {
 	return sanitizeText(value.replace(/[\r\n\t]+/g, " "));
 }
 
-/** Provider id a saved-reset target names; `claude`, `codex`, `omp` and `pass` are aliases. */
+/** Provider id a saved-reset target names; `codex`, `omp` and `pass` are aliases. */
 export function normalizeResetProvider(value: string): string | undefined {
 	switch (value.trim().toLowerCase()) {
-		case "anthropic":
-		case "claude":
-			return CLAUDE_PROVIDER_ID;
 		case "openai-codex":
 		case "codex":
 			return CODEX_PROVIDER_ID;
@@ -55,7 +51,7 @@ export function parseResetUsageTarget(arg: string, command: string): ResetUsageT
 	const provider = normalizeResetProvider(text.slice(0, slash));
 	if (!provider) {
 		return {
-			error: `Unknown reset provider "${oneLine(text.slice(0, slash))}". Use anthropic, openai-codex or stencil.`,
+			error: `Unknown reset provider "${oneLine(text.slice(0, slash))}". Use openai-codex or stencil.`,
 		};
 	}
 	return {
@@ -129,13 +125,13 @@ export function toResetUsageAccount(status: ResetCreditAccountStatus): ResetUsag
 	const summary = summarizeUsageResetCredits(status);
 	// Claude's listing endpoint chooses the one grant that may be spent.
 	// Never degrade a missing pin into "spend whichever grant is current".
-	const redeemableCount = provider === CLAUDE_PROVIDER_ID && !status.nextCreditId ? 0 : advertisedRedeemable;
+	const redeemableCount = provider === "anthropic" && !status.nextCreditId ? 0 : advertisedRedeemable;
 	const identity = status.email ?? status.accountId ?? "account";
 	const organization = status.orgName ?? status.orgId;
 	const label = organization ? `${identity} · ${organization}` : identity;
 	const unavailableReason =
 		summary?.unavailableReason ??
-		(provider === CLAUDE_PROVIDER_ID && advertisedRedeemable > 0 && !status.nextCreditId
+		(provider === "anthropic" && advertisedRedeemable > 0 && !status.nextCreditId
 			? "the provider did not identify a grant that can be safely spent"
 			: undefined) ??
 		(status.availableCount > 0 && redeemableCount === 0 ? "not usable right now" : undefined);

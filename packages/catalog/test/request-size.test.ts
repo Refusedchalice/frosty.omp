@@ -29,29 +29,10 @@ function budgets(provider: string, api: Api, baseUrl: string, id: string) {
 		body: resolveRequestBodyByteLimit(model, official),
 	};
 }
-const anthropic = (id: string, baseUrl = ANTHROPIC_API) => budgets("anthropic", "anthropic-messages", baseUrl, id);
 const codex = (baseUrl = CODEX_BASE_URL) => budgets("openai-codex", "openai-codex-responses", baseUrl, "gpt-6.1-sol");
 
 describe("image-count-budget", () => {
-	test.each([
-		["claude-opus-4-5", 100],
-		["claude-haiku-4-5", 100],
-		["claude-opus-45", 100],
-		["claude-opus-4-6", 600],
-		["claude-opus-46", 600],
-		["claude-opus-5-5", 600],
-	] as const)(
-		"the Anthropic API allows %s %d images: 100 before Claude 4.6, collapsed revisions included",
-		(id, images) => {
-			expect(anthropic(id).images).toBe(images);
-		},
-	);
-
-	test.each([
-		["anthropic", "claude-opus-5-5", 600, 90, "anthropic-messages", ANTHROPIC_API],
-		["anthropic", "claude-opus-4-5", 100, 90, "anthropic-messages", ANTHROPIC_API],
-		["openai-codex", "gpt-6.1-sol", 2000, 200, "openai-codex-responses", CODEX_BASE_URL],
-	] as const)(
+	test.each([["openai-codex", "gpt-6.1-sol", 2000, 200, "openai-codex-responses", CODEX_BASE_URL]] as const)(
 		"%s %s allows %d images officially and %d through a custom baseUrl",
 		(provider, id, official, custom, api, url) => {
 			const at = (baseUrl: string) => budgets(provider, api, baseUrl, id).images;
@@ -88,15 +69,6 @@ describe("image-count-budget", () => {
 });
 
 describe("inline-image-byte-budget", () => {
-	test("the Anthropic API carries 120 MB of images under its 128 MB body; a custom baseUrl carries neither", () => {
-		expect(anthropic("claude-opus-5-5")).toMatchObject({ official: true, bytes: 120_000_000, body: 128_000_000 });
-		expect(anthropic("claude-opus-5-5", "https://anthropic-proxy.example")).toMatchObject({
-			official: false,
-			bytes: undefined,
-			body: undefined,
-		});
-	});
-
 	test("the Codex backend, including its /codex paths, carries 24 MB; a rerouted Codex baseUrl carries none", () => {
 		for (const baseUrl of [
 			CODEX_BASE_URL,

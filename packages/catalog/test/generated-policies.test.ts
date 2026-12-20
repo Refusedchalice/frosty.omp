@@ -79,19 +79,6 @@ describe("generated model policies", () => {
 	it.each<[string, ModelSpec<Api>, Record<string, unknown>]>([
 		// Stale baked thinking metadata is replaced by the deriver's output; parsed catalog corrections apply.
 		[
-			"re-bakes Anthropic thinking",
-			spec("claude-opus-4-5", "anthropic-messages", "anthropic", {
-				thinking: { mode: "budget", efforts: [High] },
-				cost: card(0, 0, 1.5, 18.75),
-				contextWindow: 1_000_000,
-			}),
-			{
-				thinking: { mode: "anthropic-budget-effort", efforts: [Minimal, Low, Medium, High, XHigh] },
-				"cost.cacheRead": 0.5,
-				"cost.cacheWrite": 6.25,
-			},
-		],
-		[
 			"re-bakes Bedrock adaptive thinking",
 			spec("anthropic.claude-opus-4-6-v1:0", "bedrock-converse-stream", "amazon-bedrock", {
 				cost: card(0, 0, 1.5, 18.75),
@@ -186,16 +173,6 @@ describe("generated model policies", () => {
 			"no tier for third-party Astra",
 			spec("gpt-6-astra", "openai-completions", "openrouter"),
 			{ "cost.longContext": undefined },
-		],
-		[
-			"pins Claude Mythos 5 first-party metadata",
-			spec("claude-mythos-5", "anthropic-messages", "anthropic", { baseUrl: "https://api.anthropic.com" }),
-			{
-				contextWindow: 1_000_000,
-				maxTokens: 128_000,
-				cost: card(10, 50, 1, 12.5),
-				thinking: { mode: "anthropic-adaptive", efforts: [Low, Medium, High, XHigh, Max], supportsDisplay: true },
-			},
 		],
 		// Claude Haiku 5.5 bands at 100K on non-Anthropic hosts from their own list price.
 		[
@@ -633,7 +610,7 @@ describe("applyPricingPeerFallback", () => {
 		const plan = (id: string) => spec(id, "antigravity-acp", "antigravity-cli");
 		const result = applyPricingPeerFallback([
 			spec("gemini-4-neon", "google-generative-ai", "google", { cost: neonCost }),
-			spec("claude-opus-5-5", "anthropic-messages", "anthropic", { cost: opusCost }),
+			spec("claude-opus-5-5", "anthropic-messages", "google-vertex", { cost: opusCost }),
 			spec("openai/gpt-oss-120b-maas", "openai-completions", "google-vertex", { cost: gptOssCost }),
 			plan("gemini-4-neon"),
 			plan("claude-opus-5-5"),

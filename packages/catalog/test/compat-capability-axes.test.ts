@@ -19,7 +19,7 @@ test("transports that cannot encode output limits are omitted", () => {
 	expect(supportsOutputTokenLimit(fixture("ollama-cloud"))).toBe(false);
 	// Providers riding encoding-capable apis are unaffected.
 	expect(supportsOutputTokenLimit(fixture("gitlab-duo", m => m.api === "anthropic-messages"))).toBe(true);
-	expect(supportsOutputTokenLimit(getBundledModel("anthropic", "claude-sonnet-4-6")!)).toBe(true);
+	expect(supportsOutputTokenLimit(getBundledModel("google-vertex", "claude-sonnet-4-6@default")!)).toBe(true);
 });
 
 test("requiresNativeTools marks only cursor-agent transports", () => {
@@ -29,5 +29,7 @@ test("requiresNativeTools marks only cursor-agent transports", () => {
 
 test("requiresToolFreeHistoryForToolOptOut marks only bedrock-converse-stream", () => {
 	expect(requiresToolFreeHistoryForToolOptOut(fixture("amazon-bedrock", m => m.reasoning))).toBe(true);
-	expect(requiresToolFreeHistoryForToolOptOut(getBundledModel("anthropic", "claude-sonnet-4-6")!)).toBe(false);
+	expect(requiresToolFreeHistoryForToolOptOut(getBundledModel("google-vertex", "claude-sonnet-4-6@default")!)).toBe(
+		false,
+	);
 });

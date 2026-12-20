@@ -42,7 +42,7 @@ function mk(id: string, api: Api, provider: Provider, extra: Extra = {}): Model<
 	});
 }
 
-const claude = (id: string, provider: Provider = "anthropic") => mk(id, "anthropic-messages", provider);
+const claude = (id: string, provider: Provider = "cloudflare-ai-gateway") => mk(id, "anthropic-messages", provider);
 const vertexClaude = (id: string) => claude(`${id}@default`, "google-vertex");
 const bedrock = (id: string) => mk(id, "bedrock-converse-stream", "amazon-bedrock");
 const completions = (id: string, provider: Provider, baseUrl: string, extra: Extra = {}) =>
@@ -419,12 +419,14 @@ describe("thinking-related compat", () => {
 		...compaction(
 			true,
 			["claude-opus-4-6", "claude-sonnet-4-6", "claude-sonnet-5", "claude-fable-5", "claude-mythos-5"].map(id =>
-				claude(id),
+				claude(id, "google-vertex"),
 			),
 		),
 		...compaction(
 			false,
-			["claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-5", "claude-opus-4-1"].map(id => claude(id)),
+			["claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-5", "claude-opus-4-1"].map(id =>
+				claude(id, "google-vertex"),
+			),
 		),
 		// Vertex/Bedrock Messages deployments share the policy; Bedrock Converse's Haiku 4.5 case must not leak to Messages.
 		...compaction(true, [
@@ -531,42 +533,6 @@ describe("Gemini 4", () => {
 			expect(model.reasoning).toBe(true);
 			expect(getSupportedEfforts(model)).toEqual(efforts("low medium high"));
 		}
-	});
-});
-
-describe("Claude Haiku 5.5 discovery", () => {
-	it("materializes a bare /v1/models row as adaptive and priced", () => {
-		const haiku55 = buildModel({
-			id: "claude-haiku-5-5",
-			name: "claude-haiku-5-5",
-			api: "anthropic-messages",
-			provider: "anthropic",
-			baseUrl: "https://api.anthropic.com/v1",
-			reasoning: false,
-			input: ["text"],
-			cost: ZERO_COST,
-			contextWindow: null,
-			maxTokens: null,
-		});
-
-		expect(haiku55.reasoning).toBe(true);
-		expect(haiku55.thinking).toEqual(
-			th("anthropic-adaptive", LOW_TO_MAX, { supportsDisplay: true, prefixBinding: true }),
-		);
-		expect(mapEffortToAnthropicAdaptiveEffort(haiku55, Effort.Max)).toBe("max");
-		expect(haiku55.compat).toMatchObject({
-			supportsSamplingParams: false,
-			supportsForcedToolChoice: true,
-			supportsBetweenToolsThinking: false,
-		});
-		expect(haiku55.input).toEqual(["text", "image"]);
-		expect(haiku55.contextWindow).toBe(1_000_000);
-		expect(haiku55.maxTokens).toBe(128_000);
-		expect(haiku55.cost).toMatchObject({
-			input: 0.1,
-			output: 0.5,
-			longContext: { inputThreshold: 100_000, input: 0.5, output: 2.5 },
-		});
 	});
 });
 

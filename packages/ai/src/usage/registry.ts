@@ -2,7 +2,6 @@ import type { Provider } from "../types";
 import type { CredentialRankingStrategy, UsageProvider } from "../usage";
 import { alibabaTokenPlanRankingStrategy, alibabaTokenPlanUsageProvider } from "./alibaba-token-plan";
 import { charmHyperUsageProvider } from "./charm-hyper";
-import { claudeRankingStrategy, claudeUsageProvider } from "./claude";
 import { clinePassUsageProvider } from "./cline-pass";
 import { commandCodeRankingStrategy, commandCodeUsageProvider } from "./commandcode";
 import { cursorRankingStrategy, cursorUsageProvider } from "./cursor";
@@ -36,7 +35,6 @@ export const DEFAULT_USAGE_PROVIDERS: readonly UsageProvider[] = [
 	museCodeUsageProvider,
 	ollamaUsageProvider,
 	ollamaCloudUsageProvider,
-	claudeUsageProvider,
 	clinePassUsageProvider,
 	zaiUsageProvider,
 	umansUsageProvider,
@@ -66,7 +64,6 @@ export function defaultUsageProvider(provider: Provider): UsageProvider | undefi
 const DEFAULT_RANKING_STRATEGIES = new Map<Provider, CredentialRankingStrategy>([
 	["alibaba-token-plan", alibabaTokenPlanRankingStrategy],
 	["openai-codex", codexRankingStrategy],
-	["anthropic", claudeRankingStrategy],
 	["cursor", cursorRankingStrategy],
 	["google-ai-ultra", googleAiUltraRankingStrategy],
 	["kimi-code", kimiRankingStrategy],

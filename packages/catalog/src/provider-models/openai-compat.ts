@@ -99,7 +99,6 @@ const ZSTD_MAGIC = 0xfd2fb528;
  */
 const CATALOG_SESSION_HEADER = "Catalog-Session";
 
-const ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1";
 const ANTHROPIC_OAUTH_BETA =
 	"claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,redact-thinking-2026-02-12,context-management-2025-06-27,prompt-caching-scope-2026-01-05,advanced-tool-use-2025-11-20,effort-2025-11-24,extended-cache-ttl-2025-04-11";
 
@@ -398,35 +397,6 @@ async function applyPublishedEffortLadders<TApi extends Api>(
 	});
 }
 
-function mapAnthropicModelsDev(payload: unknown, baseUrl: string): ModelSpec<"anthropic-messages">[] {
-	const modelsValue = isRecord(payload) && isRecord(payload.anthropic) ? payload.anthropic.models : undefined;
-	if (!isRecord(modelsValue)) return [];
-	const models: ModelSpec<"anthropic-messages">[] = [];
-	for (const [modelId, rawModel] of Object.entries(modelsValue)) {
-		if (!isRecord(rawModel)) continue;
-		const model = rawModel as ModelsDevModel;
-		if (model.tool_call !== true) continue;
-		models.push({
-			id: modelId,
-			name: toModelName(model.name, modelId),
-			api: "anthropic-messages",
-			provider: "anthropic",
-			baseUrl,
-			reasoning: model.reasoning,
-			input: toInputCapabilities(model.modalities?.input),
-			cost: {
-				input: toNumber(model.cost?.input) ?? 0,
-				output: toNumber(model.cost?.output) ?? 0,
-				cacheRead: toNumber(model.cost?.cache_read) ?? 0,
-				cacheWrite: toNumber(model.cost?.cache_write) ?? 0,
-			},
-			contextWindow: toPositiveNumber(model.limit?.context, null),
-			maxTokens: toPositiveNumber(model.limit?.output, null),
-		});
-	}
-	return models.sort((left, right) => left.id.localeCompare(right.id));
-}
-
 function buildAnthropicDiscoveryHeaders(apiKey: string, baseUrl: string): Record<string, string> {
 	return {
 		"anthropic-version": resolveAnthropicApiVersion(baseUrl),
@@ -434,17 +404,6 @@ function buildAnthropicDiscoveryHeaders(apiKey: string, baseUrl: string): Record
 		"anthropic-beta": ANTHROPIC_OAUTH_BETA,
 		...(isAnthropicOAuthToken(apiKey) ? { Authorization: `Bearer ${apiKey}` } : { "x-api-key": apiKey }),
 	};
-}
-
-function buildAnthropicReferenceMap(
-	modelsDevModels: readonly ModelSpec<"anthropic-messages">[],
-): Map<string, ModelSpec<"anthropic-messages">> {
-	const merged = new Map(modelsDevModels.map(model => [model.id, model]));
-	// /v1/models carries no token limits: bundled metadata stays canonical; models.dev fills new ids.
-	for (const model of getBundledModels("anthropic")) {
-		if (model.api === "anthropic-messages") merged.set(model.id, toModelSpec(model as Model<"anthropic-messages">));
-	}
-	return merged;
 }
 
 function mapWithBundledReference<TApi extends Api>(
@@ -1098,14 +1057,21 @@ export function huggingfaceModelManagerOptions(config?: ProviderConfig): ModelMa
 	return createSimpleOpenAICompletionsOptions("huggingface", "https://router.huggingface.co/v1", config);
 }
 
-/** Resold ids resolve only against first-party rows: the bare-id index may pick a marked-up gateway row. */
-const HELMCODE_RESOLD_VENDORS = ["anthropic", "openai", "google"] as const satisfies readonly GeneratedProvider[];
+/** Resold ids resolve only against vendor/cloud rows: the bare-id index may pick a marked-up gateway row. */
+const HELMCODE_RESOLD_VENDORS = ["google-vertex", "openai", "google"] as const satisfies readonly GeneratedProvider[];
 
 function createHelmcodeVendorReferenceMap(): Map<string, ModelSpec<"openai-completions">> {
 	const references = new Map<string, ModelSpec<"openai-completions">>();
 	for (const vendor of HELMCODE_RESOLD_VENDORS) {
 		for (const [id, reference] of createBundledReferenceMap<"openai-completions">(vendor)) {
 			if (!references.has(id)) references.set(id, reference);
+			if (vendor === "google-vertex") {
+				const atIndex = id.indexOf("@");
+				if (atIndex > 0) {
+					const bareId = id.slice(0, atIndex);
+					if (!references.has(bareId)) references.set(bareId, reference);
+				}
+			}
 		}
 	}
 	return references;
@@ -5061,44 +5027,6 @@ export function githubCopilotModelManagerOptions(config?: ProviderConfig): Model
 	};
 }
 
-export function anthropicModelManagerOptions(config?: ProviderConfig): ModelManagerOptions<"anthropic-messages"> {
-	const apiKey = config?.apiKey;
-	// Bundled rows use both `https://api.anthropic.com` and `.../v1`: discovery always hits `/v1/models`
-	// while model rows keep the provider base (#6563).
-	const baseUrl = normalizeAnthropicBaseUrl(config?.baseUrl, ANTHROPIC_BASE_URL);
-	const discoveryBaseUrl = toAnthropicDiscoveryBaseUrl(baseUrl);
-	return {
-		providerId: "anthropic",
-		modelsDev: {
-			fetch: () => fetchRevalidatedWellKnownModelsWithTimeout(catalogFetchOf(config)),
-			map: payload => mapAnthropicModelsDev(payload, baseUrl),
-		},
-		...(apiKey && {
-			fetchDynamicModels: async () => {
-				const modelsDevModels = await fetchWellKnownModels(catalogFetchOf(config))
-					.then(payload => mapAnthropicModelsDev(payload, baseUrl))
-					.catch(() => []);
-				const references = buildAnthropicReferenceMap(modelsDevModels);
-				return fetchOpenAICompatibleModels({
-					api: "anthropic-messages",
-					provider: "anthropic",
-					baseUrl: discoveryBaseUrl,
-					headers: buildAnthropicDiscoveryHeaders(apiKey, discoveryBaseUrl),
-					filterModel: (_entry, model) => !isExcludedModel("anthropic", model.id),
-					mapModel: (entry, defaults) => ({
-						...(references.get(defaults.id) ?? defaults),
-						id: defaults.id,
-						name: typeof entry.display_name === "string" ? entry.display_name : defaults.name,
-						api: "anthropic-messages",
-						provider: "anthropic",
-						baseUrl,
-					}),
-					fetch: config?.fetch,
-				});
-			},
-		}),
-	};
-}
 /** Describes how to map models.dev API data for a single provider. */
 export interface ModelsDevProviderDescriptor {
 	/** Key in the models.dev API response JSON (e.g., "anthropic", "amazon-bedrock") */
@@ -5460,9 +5388,6 @@ export const MODELS_DEV_PROVIDER_DESCRIPTORS: readonly ModelsDevProviderDescript
 	modelsDevDescriptor("google-vertex", "google-vertex", "google-vertex", GOOGLE_VERTEX_BASE_URL, {
 		filterModel: filterActiveToolCallModels,
 		resolveApi: resolveGoogleVertexApi,
-	}),
-	anthropicMessagesDescriptor("anthropic", "anthropic", "https://api.anthropic.com", {
-		filterModel: (id, m) => m.tool_call === true && !isExcludedModel("anthropic", id),
 	}),
 	modelsDevDescriptor("google-generative-ai", "google", "google", "https://generativelanguage.googleapis.com/v1beta"),
 	modelsDevDescriptor("openai-responses", "openai", "openai", "https://api.openai.com/v1"),

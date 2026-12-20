@@ -2672,7 +2672,7 @@ export async function runRootCommand(
 				process.exit(1);
 			}
 			process.stderr.write(`${chalk.yellow("\nSet an API key environment variable:")}\n`);
-			process.stderr.write("  ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, etc.\n");
+			process.stderr.write("  OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY, etc.\n");
 			process.stderr.write(`${chalk.yellow(`\nOr create ${ModelsConfigFile.path()}`)}\n`);
 			process.exit(1);
 		}

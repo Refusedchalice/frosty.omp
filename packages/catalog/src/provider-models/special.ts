@@ -184,40 +184,40 @@ const GITLAB_DUO_OPENAI_BASE_URL = "https://cloud.gitlab.com/ai/v1/proxy/openai/
 
 export type GitLabDuoModelIdentity = {
 	upstreamModelId: string;
-	referenceProvider: "anthropic" | "openai";
+	referenceProvider: "gitlab-duo" | "openai";
 	referenceModelId: string;
 };
 
 /**
  * Duo's public aliases are deployment identity, not model metadata. The
- * reference ids select bundled first-party rows; capabilities, prices, and
+ * reference ids select bundled catalog rows; capabilities, prices, and
  * limits are copied from those rows rather than repeated here.
  */
 const GITLAB_DUO_MODEL_IDENTITIES: Readonly<Record<string, GitLabDuoModelIdentity>> = {
 	"duo-chat-opus-4-6": {
 		upstreamModelId: "claude-opus-4-6",
-		referenceProvider: "anthropic",
-		referenceModelId: "claude-opus-4-6",
+		referenceProvider: "gitlab-duo",
+		referenceModelId: "duo-chat-opus-4-6",
 	},
 	"duo-chat-sonnet-4-6": {
 		upstreamModelId: "claude-sonnet-4-6",
-		referenceProvider: "anthropic",
-		referenceModelId: "claude-sonnet-4-6",
+		referenceProvider: "gitlab-duo",
+		referenceModelId: "duo-chat-sonnet-4-6",
 	},
 	"duo-chat-opus-4-5": {
 		upstreamModelId: "claude-opus-4-5-20251101",
-		referenceProvider: "anthropic",
-		referenceModelId: "claude-opus-4-5-20251101",
+		referenceProvider: "gitlab-duo",
+		referenceModelId: "duo-chat-opus-4-5",
 	},
 	"duo-chat-sonnet-4-5": {
 		upstreamModelId: "claude-sonnet-4-5-20250929",
-		referenceProvider: "anthropic",
-		referenceModelId: "claude-sonnet-4-5-20250929",
+		referenceProvider: "gitlab-duo",
+		referenceModelId: "duo-chat-sonnet-4-5",
 	},
 	"duo-chat-haiku-4-5": {
 		upstreamModelId: "claude-haiku-4-5-20251001",
-		referenceProvider: "anthropic",
-		referenceModelId: "claude-haiku-4-5-20251001",
+		referenceProvider: "gitlab-duo",
+		referenceModelId: "duo-chat-haiku-4-5",
 	},
 	"duo-chat-gpt-5-1": {
 		upstreamModelId: "gpt-5.1-2025-11-13",

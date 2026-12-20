@@ -22,7 +22,7 @@ test("prompt-cache refresh method per endpoint", () => {
 			reasoning: true,
 		}),
 	);
-	expect(promptCacheRefresh(anthropic)).toBe("prewarm");
+	expect(promptCacheRefresh(anthropic)).toBeUndefined();
 	expect(promptCacheRefresh({ ...anthropic, baseUrl: "https://claude-proxy.example" })).toBeUndefined();
 	expect(promptCacheRefresh(bedrock)).toBe("replay");
 	expect(promptCacheRefresh(openrouter)).toBeUndefined();

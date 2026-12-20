@@ -4,7 +4,6 @@ import { providerDisplayName } from "@oh-my-pi/pi-catalog/compat/auth";
 test.each([
 	["google-ai-ultra", "Google AI Ultra"],
 	["openai-codex-device", "Codex"],
-	["anthropic-long-lived", "Claude"],
 ])("uses the display override rather than the sign-in label for %s", (id, label) => {
 	expect(providerDisplayName(id)).toBe(label);
 });

@@ -165,7 +165,7 @@ describe("buildModel", () => {
 		expect(buildModel(anthropicWire("other-model")).requiresGlyphTokenization).toBe(false);
 		expect(buildModel(chatSpec({ id: "claude-opus-4-8" })).requiresGlyphTokenization).toBe(true);
 		expect(buildModel(chatSpec()).requiresGlyphTokenization).toBe(false);
-		expect(getBundledModel("anthropic", "claude-opus-4-8").requiresGlyphTokenization).toBe(true);
+		expect(getBundledModel("google-vertex", "claude-opus-4-8@default").requiresGlyphTokenization).toBe(true);
 	});
 
 	it.each([
@@ -801,8 +801,8 @@ describe("model cache materialized round trip", () => {
 	});
 
 	cacheTest("uses generator-materialized bundled rows without rebuilding them", async cacheDbPath => {
-		const row = getBundledModel("anthropic", "claude-fable-5-1");
-		const offline = await resolveProviderModels({ providerId: "anthropic", cacheDbPath }, "offline");
+		const row = getBundledModel("google-vertex", "claude-fable-5-1@default");
+		const offline = await resolveProviderModels({ providerId: "google-vertex", cacheDbPath }, "offline");
 		expect(byId(offline.models, row.id)).toBe(row);
 	});
 

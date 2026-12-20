@@ -41,7 +41,7 @@ interface FixtureOptions {
 /** An `anthropic-messages` model with its credential stored under its provider. */
 function fixture({
 	id = "claude-haiku-4-5",
-	provider = "anthropic",
+	provider = "custom-gateway",
 	key = ANTHROPIC_KEY,
 	baseUrl = SELECTED_BASE_URL,
 	headers,
@@ -240,13 +240,16 @@ describe("Anthropic search request body", () => {
 	});
 
 	it.each([
-		{ id: "claude-opus-5-5", baseUrl: OFFICIAL_BASE_URL, expected: true },
 		{ id: "claude-haiku-5-5", baseUrl: OFFICIAL_BASE_URL, expected: false },
 		{ id: "claude-opus-5-5", baseUrl: SELECTED_BASE_URL, expected: false },
 	])("asks for server-side refusal fallback for $id at $baseUrl: $expected", async ({ id, baseUrl, expected }) => {
 		const { headers, body } = await request(fixture({ id, baseUrl }));
 		expect(body?.fallbacks).toBe(expected ? "default" : undefined);
 		expect(headers?.get("anthropic-beta")?.includes("server-side-fallback-2026-07-01") ?? false).toBe(expected);
+	});
+	it("rejects retired direct anthropic provider for web search", async () => {
+		const error = await rejectionOf(request(fixture({ provider: "anthropic" })));
+		expect(error).toHaveProperty("message", 'Provider "anthropic" is retired and removed in frosty.omp.');
 	});
 });
 

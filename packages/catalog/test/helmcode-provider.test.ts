@@ -71,16 +71,17 @@ describe("Helmcode provider support", () => {
 
 	test("resold frontier ids inherit first-party vendor capabilities but keep Helmcode's wire shape", async () => {
 		const vendors = {
-			"claude-sonnet-5": "anthropic",
-			// A gateway (aimlapi) ties Anthropic on limits and carries a zero price for this id.
-			"claude-opus-4-7": "anthropic",
-			"gpt-5.6-luna": "openai",
-			"gemini-3.6-flash": "google",
+			"claude-sonnet-5": ["google-vertex", "claude-sonnet-5@default"],
+			// A gateway (aimlapi) ties vendor limits and carries a zero price for this id.
+			"claude-opus-4-7": ["google-vertex", "claude-opus-4-7@default"],
+			"gpt-5.6-luna": ["openai", "gpt-5.6-luna"],
+			"gemini-3.6-flash": ["google", "gemini-3.6-flash"],
 		} as const;
 		const byId = await resolveRoster(Object.keys(vendors));
 
 		for (const id in vendors) {
-			const vendor = getBundledModel(vendors[id as keyof typeof vendors], id);
+			const [provider, modelId] = vendors[id as keyof typeof vendors];
+			const vendor = getBundledModel(provider, modelId);
 			const model = byId.get(id);
 			expect(model).toMatchObject({
 				api: "openai-completions",
@@ -97,7 +98,7 @@ describe("Helmcode provider support", () => {
 		expect(byId.get("claude-opus-4-7")?.cost.input).toBeGreaterThan(0);
 		// Helmcode bills cache writes only for Anthropic models.
 		expect(byId.get("claude-sonnet-5")?.cost.cacheWrite).toBe(
-			getBundledModel("anthropic", "claude-sonnet-5").cost.cacheWrite,
+			getBundledModel("google-vertex", "claude-sonnet-5@default").cost.cacheWrite,
 		);
 		expect(getBundledModel("openai", "gpt-5.6-luna").cost.cacheWrite).toBeGreaterThan(0);
 		expect(byId.get("gpt-5.6-luna")?.cost.cacheWrite).toBe(0);

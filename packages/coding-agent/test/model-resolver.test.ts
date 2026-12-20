@@ -132,7 +132,7 @@ const literalIds =
 		ids.includes(provider === undefined ? id : `${provider}/${id}`);
 
 describe("pickDefaultAvailableModel", () => {
-	const anthropicDefault = opus("anthropic", DEFAULT_MODEL_PER_PROVIDER.anthropic);
+	const googleDefault = opus("google", DEFAULT_MODEL_PER_PROVIDER.google);
 
 	test("does not auto-select Apple Foundation Models but retains explicit selection", () => {
 		const apple = mk("apple", "on-device", {
@@ -140,14 +140,14 @@ describe("pickDefaultAvailableModel", () => {
 			baseUrl: "local://apple-foundation-models",
 		});
 		expect(pickDefaultAvailableModel([apple])).toBeUndefined();
-		expect(pickDefaultAvailableModel([apple, anthropicDefault])).toBe(anthropicDefault);
-		expect(pickDefaultAvailableModel([apple, anthropicDefault], () => true)).toBe(anthropicDefault);
+		expect(pickDefaultAvailableModel([apple, googleDefault])).toBe(googleDefault);
+		expect(pickDefaultAvailableModel([apple, googleDefault], () => true)).toBe(googleDefault);
 		expect(parseModelPattern("apple/on-device", [apple]).model).toBe(apple);
 	});
 
 	test("prefers Codex OAuth for the shared GPT default but keeps earlier provider defaults ahead", () => {
 		expect(route(pickDefaultAvailableModel(gpt55Models))).toBe("openai-codex/gpt-5.5");
-		expect(pickDefaultAvailableModel([anthropicDefault, ...gpt55Models])).toBe(anthropicDefault);
+		expect(pickDefaultAvailableModel([googleDefault, ...gpt55Models])).toBe(googleDefault);
 	});
 
 	test("uses the Zhipu Coding Plan login-validated model before newer z.ai defaults", () => {
@@ -165,23 +165,23 @@ describe("pickDefaultAvailableModel", () => {
 	});
 
 	test("prefers a concretely-authed provider over a sentinel-only ambient provider (issue #9967)", () => {
-		// A stray ~/.aws profile makes Bedrock ambiently available ahead of a real Anthropic login.
-		const models = [bedrock(), anthropicDefault];
+		// A stray ~/.aws profile makes Bedrock ambiently available ahead of a real Google login.
+		const models = [bedrock(), googleDefault];
 		expect(pickDefaultAvailableModel(models)?.provider).toBe("amazon-bedrock");
-		expect(pickDefaultAvailableModel(models, provider => provider === "anthropic")).toBe(anthropicDefault);
+		expect(pickDefaultAvailableModel(models, provider => provider === "google")).toBe(googleDefault);
 		// The sentinel-only provider still wins when it is the only option.
 		expect(pickDefaultAvailableModel([bedrock()], () => false)?.provider).toBe("amazon-bedrock");
 	});
 
 	test("checks concrete auth once per provider", () => {
 		const checked: string[] = [];
-		const models = [bedrock(), bedrock({ id: "us.anthropic.claude-sonnet-4-6" }), anthropicDefault];
+		const models = [bedrock(), bedrock({ id: "us.anthropic.claude-sonnet-4-6" }), googleDefault];
 		const picked = pickDefaultAvailableModel(models, provider => {
 			checked.push(provider);
-			return provider === "anthropic";
+			return provider === "google";
 		});
-		expect(picked).toBe(anthropicDefault);
-		expect(checked).toEqual(["amazon-bedrock", "anthropic"]);
+		expect(picked).toBe(googleDefault);
+		expect(checked).toEqual(["amazon-bedrock", "google"]);
 	});
 });
 

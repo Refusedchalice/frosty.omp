@@ -1,4 +1,4 @@
-import { isExcludedModel } from "./compat/behavior";
+import { isExcludedModel, isRetiredProvider } from "./compat/behavior";
 import { classifyModel } from "./compat/taxonomy";
 import { modelMatchesHost } from "./hosts";
 import { getCatalogProvider, getCatalogProviders, openModelCatalog } from "./model-catalog-format";
@@ -31,12 +31,15 @@ let bundledCatalogHash: string | undefined;
 export function getBundledCatalogHash(): string {
 	return (bundledCatalogHash ??= Bun.hash(JSON.stringify(modelsData)).toString(36));
 }
-const bundledProviders: readonly GeneratedProvider[] = Object.freeze(getCatalogProviders(catalog));
+const bundledProviders: readonly GeneratedProvider[] = Object.freeze(
+	getCatalogProviders(catalog).filter(provider => !isRetiredProvider(provider)),
+);
 const bundledProviderSet = new Set<string>(bundledProviders);
 const modelRegistry = new Map<string, Map<string, Model<Api>>>();
 
 /** Return one provider's bundled models, materialized by the generator. */
 function getProviderModels(provider: string): Map<string, Model<Api>> | undefined {
+	if (isRetiredProvider(provider)) return undefined;
 	const cachedModels = modelRegistry.get(provider);
 	if (cachedModels !== undefined) return cachedModels;
 	const rawModels = getCatalogProvider(catalog, provider);

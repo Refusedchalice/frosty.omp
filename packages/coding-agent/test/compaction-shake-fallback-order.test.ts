@@ -25,9 +25,10 @@ const userMessage = (text: string, timestamp: number): Message => ({
 });
 
 function createTextOnlyModel(): Model {
-	const base = createMockModel("mock-text", "Mock Text");
+	const base = createMockModel("mock-text");
 	return {
 		...base,
+		name: "Mock Text",
 		input: ["text"],
 		contextWindow: 100_000,
 		maxTokens: 4_096,
@@ -43,7 +44,7 @@ describe("auto-shake fallback order (#19603)", () => {
 
 	beforeEach(async () => {
 		authStorage = await AuthStorage.create(":memory:");
-		authStorage.keys.setRuntime("anthropic", "test-key");
+		authStorage.keys.setRuntime("openai", "test-key");
 		modelRegistry = new ModelRegistry(authStorage);
 		model = createTextOnlyModel();
 		sessionManager = SessionManager.inMemory("/tmp/omp-shake-fallback");

@@ -159,6 +159,11 @@ export function isRetiredProvider(provider: string): boolean {
 	return behavior.retiredProviders.includes(provider);
 }
 
+/** All retired provider ids declared in `behavior.kdl`. */
+export function retiredProviders(): readonly string[] {
+	return behavior.retiredProviders;
+}
+
 /**
  * Whether a provider's bundled rows may seed cross-provider bare-id enrichment
  * references. Gateway-namespaced providers (ClinePass) are isolated so their

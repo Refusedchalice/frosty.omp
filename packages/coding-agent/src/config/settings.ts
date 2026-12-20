@@ -4194,7 +4194,7 @@ export class Settings {
 					case "gemini":
 						return geminiSelectors(geminiModel);
 					case "anthropic":
-						return webSearchSelector("anthropic");
+						return [];
 					case "codex":
 						return webSearchSelector("openai-codex");
 					case "xai":
