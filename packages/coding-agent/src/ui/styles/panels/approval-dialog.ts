@@ -5,7 +5,7 @@
  * the selected one), a rule, and the dim key hints.
  */
 import type { UiNode } from "@oh-my-pi/pi-tui";
-import { type Block, defineRolePainter, EMPTY_BLOCK } from "@oh-my-pi/pi-tui/term/paint";
+import { type Block, defineRolePainter, EMPTY_BLOCK, type Hit } from "@oh-my-pi/pi-tui/term/paint";
 import { styledText } from "@oh-my-pi/pi-tui/term/painters/layout";
 import { padTo, truncate, wrap } from "@oh-my-pi/pi-tui/text/width";
 import type { TspItemProps, TspListProps, TspTextProps } from "@oh-my-pi/pi-wire";
@@ -55,12 +55,16 @@ defineRolePainter("col", "omp.approval", (node, cx): Block => {
 			content.push(`${padTo(truncate(line, inner - 1, theme.symbols.ellipsis), inner - 1)}${bar}`);
 		});
 	}
+	const hits: Hit[] = [];
 	const choices = findNode(node, child => child.key() === "choices");
 	const selected = choices ? propsOf<TspListProps>(choices).selected : undefined;
 	for (const choice of choices?.children() ?? []) {
 		const props = propsOf<TspItemProps & { tone?: string }>(choice);
 		let label = plainText(props.label);
 		const id = choice.key();
+		if (choices && id !== undefined) {
+			hits.push({ row: 1 + content.length, col: 1, width: cx.width - 2, height: 1, node: choices, item: id });
+		}
 		if (id === "deny" && term.drafting && !term.strict) label = "Deny and send message";
 		if (id === selected)
 			content.push(
@@ -102,5 +106,5 @@ defineRolePainter("col", "omp.approval", (node, cx): Block => {
 	);
 	const ruleAt = rows.findIndex(row => row.includes("\u0000"));
 	rows[ruleAt] = theme.fg("border", `${box.teeRight}${box.horizontal.repeat(cx.width - 2)}${box.teeLeft}`);
-	return { rows };
+	return { rows, hits };
 });

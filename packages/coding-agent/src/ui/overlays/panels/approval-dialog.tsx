@@ -201,6 +201,7 @@ export function ApprovalDialog(props: ApprovalDialogProps): JSXNode {
 	const armed = () => now() - openedAt >= APPROVE_ARM_MS;
 	const choose = (id: string) => {
 		if (!ids.includes(id)) return;
+		resetCountdown();
 		if (id === "remember") remember.set(!untrack(remember));
 		else if (id === "deny") props.onDeny();
 		else if (!armed()) return;
