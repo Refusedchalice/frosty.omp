@@ -1439,4 +1439,39 @@ describe("selective commit flow", () => {
 			expect((await repo.git("cat-file", "-s", change.after.id)).trim()).toBe(String(LARGE_BYTES));
 		});
 	});
+
+	describe("core.fileMode=false preservation (#22893)", () => {
+		it("keeps 100755 on a text-only edit when core.fileMode=false and worktree lacks exec bits", async () => {
+			const repo = await emptyRepo();
+			await Bun.write(repo.at("run.sh"), "#!/bin/sh\necho one\n");
+			await repo.git("add", "run.sh");
+			await repo.git("update-index", "--chmod=+x", "run.sh");
+			await repo.git("commit", "-qm", "init");
+			await repo.git("config", "core.fileMode", "false");
+			// Simulate a Windows / non-exec filesystem checkout: worktree file has 0o644 while HEAD has 100755.
+			await fs.chmod(repo.at("run.sh"), 0o644);
+
+			await repo.edit({ "run.sh": "#!/bin/sh\necho two\n" });
+			const draft = await repo.draft();
+			expect(draft.summary()).not.toContain("mode 100755");
+			expect(draft.diff()).not.toContain("old mode 100755");
+
+			await repo.commit(draft, "text-only edit");
+			expect((await repo.git("ls-tree", "HEAD", "run.sh")).trim()).toMatch(/^100755 blob /);
+			expect((await repo.git("diff", "--summary", "HEAD~1", "HEAD")).trim()).toBe("");
+		});
+
+		it("still commits an explicit git update-index --chmod change under core.fileMode=false", async () => {
+			const repo = await emptyRepo();
+			await repo.seed({ "tool.sh": "#!/bin/sh\necho hi\n" }, "init");
+			await repo.git("config", "core.fileMode", "false");
+			await fs.chmod(repo.at("tool.sh"), 0o644);
+			await repo.git("update-index", "--chmod=+x", "tool.sh");
+
+			const draft = await repo.draft();
+			draft.take({ path: "tool.sh" });
+			await repo.commit(draft, "mark executable");
+			expect((await repo.git("ls-tree", "HEAD", "tool.sh")).trim()).toMatch(/^100755 blob /);
+		});
+	});
 });

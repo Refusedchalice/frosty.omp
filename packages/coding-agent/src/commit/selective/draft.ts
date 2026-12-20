@@ -318,10 +318,17 @@ export async function createDraft(source: DraftSource): Promise<Draft> {
 		else byPath.set(rel, [record]);
 	}
 
-	const [statusText, staged] = await Promise.all([
+	const [statusText, staged, rawFileMode] = await Promise.all([
 		repo.statusPorcelain({ untracked: "all", nulTerminated: true }, source.signal),
 		repo.changedFiles({ cached: true }, source.signal),
+		repo.configGet("core.fileMode", source.signal),
 	]);
+	const trustFileMode = parseGitConfigBool(rawFileMode, true);
+	const stagedModes =
+		!trustFileMode && staged.length > 0
+			? await readStagedModes(repo, staged, source.signal)
+			: new Map<string, string>();
+	const modePolicy: WorktreeModePolicy = { trustFileMode, stagedModes };
 	const dirty = parseDirtyPathsWithStatus(statusText);
 	const tracked = dirty.filter(entry => !entry.untracked).map(entry => entry.path);
 	const headModes = new Map(
@@ -342,6 +349,7 @@ export async function createDraft(source: DraftSource): Promise<Draft> {
 			byPath.get(entry.path) ?? [],
 			source.journal,
 			reachable,
+			modePolicy,
 			source.signal,
 		);
 	for (const chunk of await readChunks(root, dirty)) {
@@ -504,6 +512,75 @@ function reachability(root: string): (file: string) => Promise<boolean> {
 	return file => isDir(path.posix.dirname(file));
 }
 
+/** Git worktree mode trust flags (`core.fileMode`) and staged index mode overrides. */
+interface WorktreeModePolicy {
+	trustFileMode: boolean;
+	stagedModes: ReadonlyMap<string, string>;
+}
+
+function parseGitConfigBool(value: string | null | undefined, defaultValue: boolean): boolean {
+	if (value === undefined || value === null) return defaultValue;
+	const normalized = value.trim().toLowerCase();
+	if (
+		normalized === "false" ||
+		normalized === "no" ||
+		normalized === "off" ||
+		normalized === "0" ||
+		normalized === ""
+	) {
+		return false;
+	}
+	if (normalized === "true" || normalized === "yes" || normalized === "on" || normalized === "1") {
+		return true;
+	}
+	return defaultValue;
+}
+
+function isRegularFileMode(mode: string | null | undefined): mode is "100644" | "100755" {
+	return mode === "100644" || mode === "100755";
+}
+
+/**
+ * Extracts the staged index mode from a single-file `git diff --cached` patch header
+ * (for explicit `git update-index --chmod` / staged mode changes when `core.fileMode=false`).
+ */
+function parseStagedModeFromDiff(diff: string): string | undefined {
+	let inHeader = false;
+	let stagedMode: string | undefined;
+	for (const line of diff.split("\n")) {
+		if (line.startsWith("diff --git ")) {
+			inHeader = true;
+			continue;
+		}
+		if (!inHeader) continue;
+		if (line.startsWith("--- ") || line.startsWith("@@ ") || line.startsWith("Binary ")) {
+			inHeader = false;
+			continue;
+		}
+		const match = /^(?:new (?:file )?mode|index \S+\.\.\S+) (100644|100755|120000)$/.exec(line);
+		if (match) stagedMode = match[1];
+	}
+	return stagedMode;
+}
+
+async function readStagedModes(
+	repo: VcsGitRepo,
+	staged: readonly string[],
+	signal?: AbortSignal,
+): Promise<Map<string, string>> {
+	const modes = new Map<string, string>();
+	const entries = await Promise.all(
+		staged.map(async file => {
+			const diff = await repo.diffText({ cached: true, files: [file], context: 0 }, signal);
+			return [file, parseStagedModeFromDiff(diff)] as const;
+		}),
+	);
+	for (const [file, mode] of entries) {
+		if (mode) modes.set(file, mode);
+	}
+	return modes;
+}
+
 /**
  * One changed path of the worktree against `head` (`sha: null` on an unborn HEAD; `mode: null`
  * when HEAD lacks the path). `"skip"` for submodules and other directories; a {@link PendingFile}
@@ -517,6 +594,7 @@ async function loadFile(
 	records: readonly ChangeRecord[],
 	journal: ChangeJournal | null,
 	reachable: (file: string) => Promise<boolean>,
+	modePolicy: WorktreeModePolicy,
 	signal?: AbortSignal,
 ): Promise<FileChange | PendingFile | "skip" | undefined> {
 	const absolute = path.join(root, file);
@@ -554,7 +632,12 @@ async function loadFile(
 				workBytes = await fs.readlink(absolute, { encoding: "buffer" });
 			} else if (!stat.isFile()) return "skip";
 			else {
-				mode = stat.mode & 0o111 ? "100755" : "100644";
+				if (modePolicy.trustFileMode) {
+					mode = stat.mode & 0o111 ? "100755" : "100644";
+				} else {
+					const stagedMode = modePolicy.stagedModes.get(file);
+					mode = isRegularFileMode(stagedMode) ? stagedMode : isRegularFileMode(head.mode) ? head.mode : "100644";
+				}
 				workBytes = await fs.readFile(absolute);
 			}
 		} catch (error) {
