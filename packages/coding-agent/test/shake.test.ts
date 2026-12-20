@@ -1209,6 +1209,55 @@ describe("AgentSession shake", () => {
 		expect(messages[blockCall + 1]).toMatchObject({ role: "toolResult", toolCallId: "call_block" });
 	});
 
+	it("applies mid-turn /shake to subsequent model requests in the same running turn (#23265)", async () => {
+		const bigBlob = "Z".repeat(20_000);
+		seedToolResult(bigBlob);
+		appendRecentProtectedTail();
+		syncAgent();
+		const toolEntered = Promise.withResolvers<void>();
+		const releaseTool = Promise.withResolvers<void>();
+		session.agent.setTools([
+			{
+				name: "block",
+				label: "Block",
+				description: "Blocks until released",
+				parameters: type({}),
+				async execute() {
+					toolEntered.resolve();
+					await releaseTool.promise;
+					return { content: [{ type: "text", text: "released" }] };
+				},
+			},
+		]);
+		const mock = createMockModel({
+			responses: [
+				{
+					content: [{ type: "toolCall", id: "call_block_23265", name: "block", arguments: {} }],
+					stopReason: "toolUse",
+					usage: { cacheRead: 50_000 },
+				},
+				{ content: ["done after shake"], stopReason: "stop", usage: { cacheRead: 1_000 } },
+			],
+		});
+		const seenContexts: string[] = [];
+		session.agent.streamFn = (model, context, options) => {
+			seenContexts.push(JSON.stringify(context.messages));
+			return mock.stream(model, context, options);
+		};
+
+		const run = session.prompt("continue");
+		await toolEntered.promise;
+		const result = await session.shake("elide");
+		expect(result.tokensFreed).toBeGreaterThan(0);
+		releaseTool.resolve();
+		await run;
+
+		expect(seenContexts).toHaveLength(2);
+		expect(seenContexts[0]).toContain(bigBlob);
+		expect(seenContexts[1]).not.toContain(bigBlob);
+		expect(seenContexts[1]).toContain("released");
+	});
+
 	it("drops an earlier turn's unpaired tool call from a rebuild while the next turn streams", async () => {
 		const staleUser = userText("start", Date.now() - 2);
 		const staleAssistant = assistant(

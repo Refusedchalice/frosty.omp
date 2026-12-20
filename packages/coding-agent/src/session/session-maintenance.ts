@@ -800,6 +800,8 @@ export class SessionMaintenance {
 	/** Resolves after an active manual compaction has reconnected the agent subscription. */
 	#manualCompactionCleanup: Promise<void> | undefined;
 	#readyCompaction: ReadyCompaction | undefined;
+	/** Set when `/shake` commits while a turn is actively streaming so `maintainContextMidRun` splices it into `activeMessages` (#23265). */
+	#pendingMidRunShakeSync = false;
 	#watchingForIdleCompaction = false;
 	/** Resolves after an idle pass finishes rewriting history; holds new prompt setup outside that pass. */
 	#idleCompactionCleanup: Promise<void> | undefined;
@@ -1197,6 +1199,9 @@ export class SessionMaintenance {
 		this.#coldCompactionSuppressed = undefined;
 		const sessionContext = this.#host.buildDisplaySessionContext();
 		this.#host.replaceMessagesFromSessionContext(sessionContext.messages);
+		if (this.#host.isStreaming()) {
+			this.#pendingMidRunShakeSync = true;
+		}
 		this.#host.resetAdvisorRuntimes(result.mode === "images" ? "drop-images" : "shake");
 		this.#host.closeCodexProviderSessionsForHistoryRewrite();
 		const message = createCompactionMarker(delta.marker, manager.getEntry(id)!.timestamp);
@@ -3878,6 +3883,21 @@ export class SessionMaintenance {
 		context: AgentTurnEndContext | undefined,
 	): Promise<void> {
 		if (signal?.aborted || this.#host.isDisposed() || this.isCompacting) return;
+
+		// Carry a mid-turn `/shake` into the running loop's live `activeMessages` copy at the
+		// turn boundary so subsequent model calls in this turn send the shaken history (#23265).
+		if (this.#pendingMidRunShakeSync && context) {
+			this.#pendingMidRunShakeSync = false;
+			if (
+				(await this.#host.persistTurnMessagesForMidRunCompaction(context)) &&
+				!signal?.aborted &&
+				!this.#host.isDisposed()
+			) {
+				const sessionContext = this.#host.buildDisplaySessionContext();
+				this.#host.replaceMessagesFromSessionContext(sessionContext.messages);
+				this.#replaceActiveMessages(activeMessages);
+			}
+		}
 
 		const ready = this.#readyCompaction;
 		if (ready && context) {
