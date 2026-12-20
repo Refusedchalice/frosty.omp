@@ -3546,6 +3546,9 @@ export class SessionTools {
 		}
 
 		for (const name of uniqueToolNames) {
+			if (isMCPToolName(name)) {
+				throw new Error(`RPC host tool "${name}" uses the "mcp__" prefix, which is reserved for MCP tools`);
+			}
 			if (this.#toolRegistry.has(name) && !this.#rpcHostToolNames.has(name)) {
 				throw new Error(`RPC host tool "${name}" conflicts with an existing tool`);
 			}
