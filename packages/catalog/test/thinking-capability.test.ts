@@ -320,6 +320,58 @@ describe("persisted thinking controls", () => {
 		expect(learned.compat.reasoningEffortMap).toEqual(model.compat.reasoningEffortMap);
 	});
 
+	it("ignores a stale cached enable ladder when models.yml adds a previously unprobed effort tier (#22803)", () => {
+		const model = buildModel(
+			spec({
+				id: "MiniMax-M4",
+				reasoning: true,
+				thinking: {
+					mode: "effort",
+					efforts: [Effort.Low, Effort.High, Effort.Max],
+					defaultLevel: Effort.Max,
+					requiresEffort: true,
+				},
+			}),
+		);
+		// Cache reflects an older five-tier ladder that never attempted `max`.
+		writeThinkingCapability(
+			model,
+			{
+				enable: capability({
+					efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh],
+					attempts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh].map(effort => ({
+						format: "openai",
+						effort,
+						accepted: true,
+						observed: false,
+					})),
+				}),
+				disable: offSwitch({ mode: "none-effort" }),
+			},
+			dbPath,
+		);
+		const resolved = withThinkingCapability(model, dbPath);
+		expect(resolved.thinking?.efforts).toEqual([Effort.Low, Effort.High, Effort.Max]);
+		expect(resolved.compat.reasoningDisableMode).toBe("none-effort");
+
+		// Once `max` IS probed and rejected, caching narrows the ladder to [low, high].
+		writeThinkingCapability(
+			model,
+			{
+				enable: capability({
+					efforts: [Effort.Low, Effort.High],
+					attempts: [
+						{ format: "openai", effort: Effort.Low, accepted: true, observed: false },
+						{ format: "openai", effort: Effort.High, accepted: true, observed: false },
+						{ format: "openai", effort: Effort.Max, accepted: false, observed: false },
+					],
+				}),
+			},
+			dbPath,
+		);
+		expect(withThinkingCapability(model, dbPath).thinking?.efforts).toEqual([Effort.Low, Effort.High]);
+	});
+
 	it("learns binary toggles without inventing effort parameters and maps native modes", () => {
 		const model = buildModel(spec());
 		const binaryFormats: readonly ("zai" | "qwen")[] = ["zai", "qwen"];

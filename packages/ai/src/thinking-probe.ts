@@ -2,6 +2,7 @@ import { Effort, STANDARD_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { clampThinkingLevelForModel, getSupportedStandardEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
 import {
 	applyThinkingCapability,
+	enableCoversModelLadder,
 	readThinkingCapability,
 	type ThinkingCapability,
 	type ThinkingDisableAttempt,
@@ -450,7 +451,7 @@ async function learnEnable<TApi extends Api>(
 ): Promise<ThinkingCapability> {
 	const dbPath = options.thinkingCapabilityDbPath;
 	const cached = readThinkingCapability(model, dbPath);
-	if (cached?.enable) return cached;
+	if (cached?.enable && enableCoversModelLadder(model, cached.enable)) return cached;
 	return shareProbe(flightKey("enable", model, dbPath), options, async shared => {
 		const selection = await probe(model, shared, run);
 		if (!selection.persist) return { ...cached, enable: selection.dispatch };
@@ -464,8 +465,11 @@ async function learnEnable<TApi extends Api>(
 			observed: enable.observed,
 			partial: enable.partial === true,
 		});
-		// A complete half saved by another process outranks this run's partial evidence.
-		return enable === selection.persist ? { ...saved, enable: selection.dispatch } : saved;
+		// A complete half saved by another process outranks this run's partial evidence,
+		// unless that stored half predates newly declared ladder tiers (#22803).
+		return enable === selection.persist || !enableCoversModelLadder(model, enable)
+			? { ...saved, enable: selection.dispatch }
+			: saved;
 	});
 }
 
@@ -555,13 +559,21 @@ export function withProbedThinking<TApi extends Api>(
 				(thinking.unverified || thinking.dialectUnverified)
 			) {
 				const cached = readThinkingCapability(model, dbPath);
-				return run(cached ? applyThinkingCapability(model, cached) : model, context, options);
+				const enable = cached?.enable && enableCoversModelLadder(model, cached.enable) ? cached.enable : undefined;
+				return run(enable ? applyThinkingCapability(model, { enable }) : model, context, options);
 			}
 			return run(model, context, options);
 		}
 		if (!options.disableReasoning) {
 			const cached = readThinkingCapability(model, dbPath);
-			return run(cached ? applyThinkingCapability(model, cached) : model, context, options);
+			if (!cached) return run(model, context, options);
+			const enable = cached.enable && enableCoversModelLadder(model, cached.enable) ? cached.enable : undefined;
+			const filtered = { ...(enable && { enable }), ...(cached.disable && { disable: cached.disable }) };
+			return run(
+				filtered.enable || filtered.disable ? applyThinkingCapability(model, filtered) : model,
+				context,
+				options,
+			);
 		}
 		return dispatchLearned(
 			async () => applyThinkingCapability(model, await learnDisable(model, options, run)),

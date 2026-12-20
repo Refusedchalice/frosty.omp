@@ -452,6 +452,37 @@ export function applyThinkingCapability<TApi extends Api>(
 }
 
 /**
+ * True when a cached `enable` capability actually probed every effort tier declared
+ * on a known ladder (`!model.thinking.unverified`). When `models.yml` adds a new
+ * tier (such as `max`) that the cached probe never attempted, treat the cached
+ * `enable` half as stale so the tier is not silently dropped and the next turn
+ * re-probes the updated ladder (#22803).
+ */
+export function enableCoversModelLadder(
+	model: Pick<Model<Api>, "thinking">,
+	enable: ThinkingEnableCapability,
+): boolean {
+	const thinking = model.thinking;
+	if (!thinking || thinking.unverified || thinking.efforts.length === 0) return true;
+	if (enable.format === "none") {
+		const attemptedEfforts = new Set(
+			enable.attempts.flatMap(attempt => (attempt.effort !== undefined ? [attempt.effort] : [])),
+		);
+		if (attemptedEfforts.size === 0) return true;
+		return thinking.efforts.every(effort => attemptedEfforts.has(effort));
+	}
+	const hasEffortAttempts = enable.attempts.some(
+		attempt => attempt.format === enable.format && attempt.effort !== undefined,
+	);
+	if (!hasEffortAttempts) return true;
+	return thinking.efforts.every(
+		effort =>
+			enable.efforts.includes(effort) ||
+			enable.attempts.some(attempt => attempt.format === enable.format && attempt.effort === effort),
+	);
+}
+
+/**
  * Load and apply cached controls while capability or host dialect remains unverified.
  * Partial halves stay request-time only: projecting one would clear `unverified`
  * on a long-lived model snapshot, so the probe could never retry after expiry.
@@ -460,7 +491,10 @@ export function withThinkingCapability<TApi extends Api>(model: Model<TApi>, dbP
 	if (!model.thinking?.unverified && !model.thinking?.dialectUnverified) return model;
 	const capability = readThinkingCapability(model, dbPath);
 	if (capability === undefined) return model;
-	const enable = capability.enable?.partial ? undefined : capability.enable;
+	const enable =
+		capability.enable && !capability.enable.partial && enableCoversModelLadder(model, capability.enable)
+			? capability.enable
+			: undefined;
 	const disable = capability.disable?.partial ? undefined : capability.disable;
 	if (enable === undefined && disable === undefined) return model;
 	return applyThinkingCapability(model, { ...(enable && { enable }), ...(disable && { disable }) });

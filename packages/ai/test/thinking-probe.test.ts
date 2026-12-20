@@ -5,7 +5,7 @@ import type { Api, Context, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai/t
 import { Effort, STANDARD_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
 import { sseResponse } from "./helpers/tai8";
 import { mockFetch } from "./helpers/fetch-mock";
-import { readThinkingCapability } from "@oh-my-pi/pi-catalog/thinking-capability";
+import { readThinkingCapability, writeThinkingCapability } from "@oh-my-pi/pi-catalog/thinking-capability";
 import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
 import { isRecord, TempDir, untilAborted } from "@oh-my-pi/pi-utils";
 
@@ -336,6 +336,53 @@ describe("unknown-dialect thinking off switch", () => {
 		expect((await optionalTest.run(Effort.Low)).stopReason).toBe("stop");
 		expect(optionalTest.sent().reasoning_effort).toBe("low");
 		expect(optionalTest.sent().reasoning).toBeUndefined();
+	});
+
+	it("re-probes when models.yml declares a newly added thinking.efforts tier missing from cached attempts (#22803)", async () => {
+		await using temp = await TempDir.create("thinking-probe-");
+		const updatedModel = buildModel({
+			id: "MiniMax-M4",
+			name: "MiniMax M4",
+			provider: "custom-openai",
+			api: "openai-completions",
+			baseUrl: "https://custom.example/v1",
+			reasoning: true,
+			thinking: {
+				mode: "effort",
+				efforts: [Effort.Low, Effort.High, Effort.Max],
+				defaultLevel: Effort.Max,
+				requiresEffort: true,
+			},
+			input: ["text"],
+			contextWindow: 128_000,
+			maxTokens: 16_384,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		});
+		const dbPath = temp.join("models.db");
+		// Seed cache with an older 5-tier probe that never tested `max`.
+		writeThinkingCapability(
+			updatedModel,
+			{
+				enable: {
+					checkedAt: Date.now(),
+					format: "openai",
+					efforts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh],
+					observed: false,
+					attempts: [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh].map(effort => ({
+						format: "openai",
+						effort,
+						accepted: true,
+						observed: false,
+					})),
+				},
+			},
+			dbPath,
+		);
+		const test = harness(temp, () => chatSuccess(), updatedModel);
+		expect((await test.run(Effort.Max)).stopReason).toBe("stop");
+		expect(test.probes().some(body => body.reasoning_effort === "max")).toBe(true);
+		expect(test.sent().reasoning_effort).toBe("max");
+		expect(test.saved()?.efforts).toEqual([Effort.Low, Effort.High, Effort.Max]);
 	});
 });
 
