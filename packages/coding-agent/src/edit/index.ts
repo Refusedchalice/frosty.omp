@@ -25,7 +25,7 @@ import {
 	type EditWriteRequest,
 	type EditWriteResponse,
 } from "@oh-my-pi/pi-natives";
-import { isEnoent, isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
+import { formatBytes, isEnoent, isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
 import { type FileSnapshot, readSnapshot } from "../commit/selective/journal";
 import {
 	extractUriScheme,
@@ -60,7 +60,7 @@ import {
 } from "../tools/file-write-fallback";
 import { outputMeta, resolveOutputMaxColumns } from "../tools/output-meta";
 import { ToolError } from "../tools/tool-errors";
-import { DEFAULT_MAX_COLUMN } from "../tools/streaming-output";
+import { DEFAULT_MAX_BYTES, DEFAULT_MAX_COLUMN } from "../tools/streaming-output";
 import { type EditMode, getPatchInputMode } from "../tools/details/edit";
 import { resolveEditMode, resolveEditToolMode } from "../utils/edit-mode";
 import { attemptEditAutoRepair, type EditAutoRepairOutcome } from "./auto-repair";
@@ -554,6 +554,79 @@ function stripPatchSections(input: string, drop: (path: string) => boolean): str
 	return kept.join("\n");
 }
 
+const UNSEEN_LINES_REFUSAL_RE =
+	/(This edit anchors to lines? ([0-9,\-\s]+) of (.+?) that were not fully displayed\.) Read `[^`]+` for their full content, then re-issue the edit\./;
+
+/** Parse compact 1-based line specs like `1`, `1-3`, or `1, 4-5` into sorted unique line numbers. */
+function parseLineSpecNumbers(spec: string, limit = 64): number[] {
+	const result = new Set<number>();
+	for (const part of spec.split(",")) {
+		const trimmed = part.trim();
+		if (!trimmed) continue;
+		const dash = trimmed.indexOf("-");
+		if (dash === -1) {
+			const n = Number.parseInt(trimmed, 10);
+			if (Number.isInteger(n) && n > 0) result.add(n);
+		} else {
+			const start = Number.parseInt(trimmed.slice(0, dash).trim(), 10);
+			const end = Number.parseInt(trimmed.slice(dash + 1).trim(), 10);
+			if (Number.isInteger(start) && Number.isInteger(end) && start > 0 && end >= start) {
+				for (let n = start; n <= end && result.size < limit; n++) result.add(n);
+			}
+		}
+		if (result.size >= limit) break;
+	}
+	return [...result].sort((a, b) => a - b);
+}
+
+/**
+ * When a hashline seen-lines refusal points to `<file>:<line>:raw` for a line longer than
+ * {@link DEFAULT_MAX_BYTES}, `:raw` returns a byte-capped snippet that can never satisfy the
+ * full-line anchor check. Explain the limit and offer viable recovery paths instead (#23569).
+ */
+async function rewriteOversizedUnseenLineHint(text: string, cwd: string): Promise<string> {
+	const match = UNSEEN_LINES_REFUSAL_RE.exec(text);
+	if (!match) return text;
+	const [, prefix, lineSpec, targetPath] = match;
+	if (!prefix || !lineSpec || !targetPath || extractUriScheme(targetPath)) return text;
+	const targets = parseLineSpecNumbers(lineSpec);
+	if (targets.length === 0) return text;
+
+	const resolvedPath = path.resolve(cwd, targetPath);
+	let rawBytes: Uint8Array;
+	try {
+		const file = Bun.file(resolvedPath);
+		if (!(await file.exists()) || file.size <= DEFAULT_MAX_BYTES) return text;
+		rawBytes = new Uint8Array(await file.arrayBuffer());
+	} catch {
+		return text;
+	}
+
+	const maxTarget = targets[targets.length - 1]!;
+	const targetSet = new Set(targets);
+	const oversized: Array<{ line: number; bytes: number }> = [];
+	let lineNumber = 1;
+	let lineStart = 0;
+	for (let i = 0; i <= rawBytes.length && lineNumber <= maxTarget; i++) {
+		if (i === rawBytes.length || rawBytes[i] === 0x0a) {
+			let lineEnd = i;
+			if (lineEnd > lineStart && rawBytes[lineEnd - 1] === 0x0d) lineEnd--;
+			if (targetSet.has(lineNumber)) {
+				const bytes = lineEnd - lineStart;
+				if (bytes > DEFAULT_MAX_BYTES) oversized.push({ line: lineNumber, bytes });
+			}
+			lineNumber++;
+			lineStart = i + 1;
+		}
+	}
+	if (oversized.length === 0) return text;
+
+	const singular = oversized.length === 1;
+	const listed = oversized.map(entry => `${entry.line} (${formatBytes(entry.bytes)})`).join(", ");
+	const replacement = `${prefix} Line${singular ? "" : "s"} ${listed} exceed${singular ? "s" : ""} the ${formatBytes(DEFAULT_MAX_BYTES)} single-line \`:raw\` read budget, so \`read\` cannot return ${singular ? "it" : "them"} in full for a hashline anchor. Use \`write\` to rewrite the file, or modify the oversized line${singular ? "" : "s"} programmatically via \`eval\`/\`bash\`.`;
+	return text.replace(match[0], replacement);
+}
+
 /** Model-facing refusal of an edit operation other than an in-place update on a remote text URL. */
 function updateOnlyRefusal(scheme: string, operation: string, url: string): string {
 	if (operation === "create") {
@@ -889,6 +962,9 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 
 		if (outcome.isError) {
 			let text = outcome.text;
+			if (outcome.errorKind === "unseen_lines") {
+				text = await rewriteOversizedUnseenLineHint(text, this.session.cwd);
+			}
 			if (this.mode === "hashline" && !wroteAny) {
 				// Multi-section hashline edits fail atomically before writing any file; name every dropped section
 				// so the model does not resend only the rejected file and silently lose the others (#22968).
