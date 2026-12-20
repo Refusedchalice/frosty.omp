@@ -365,6 +365,7 @@ export function JobsPanel(props: JobsPanelProps): JSXNode {
 		});
 		return {
 			role: "omp.jobs.sheet",
+			anchor: "bottom",
 			running,
 			rows: termRows,
 			selected: selected ? jobs.indexOf(selected) : -1,

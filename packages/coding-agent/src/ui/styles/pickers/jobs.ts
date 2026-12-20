@@ -4,12 +4,12 @@
  * the selected job's caption or command, its facts on one line, its widget
  * and the tail of the output it shows.
  */
-import { type Block, defineRolePainter } from "@oh-my-pi/pi-tui/term/paint";
+import { type Block, defineRolePainter, EMPTY_BLOCK } from "@oh-my-pi/pi-tui/term/paint";
 import { replaceTabs, truncate, wrap } from "@oh-my-pi/pi-tui/text/width";
 import { jobTreeGuide, type JobTreePlace } from "../../../modes/view-model/overlays/job-tree";
 import type { JobWidgetView } from "../../../tools/details/job-widget";
 import { jobWidgetRows } from "../tools/jobs/widget";
-import { termOf } from "../panels/common";
+import { boxRows, termOf } from "../panels/common";
 
 /** A job or subagent heading in the job tree. */
 export type JobsTermRow = {
@@ -35,6 +35,7 @@ export interface JobsTermDetail {
 /** The sheet's term facts. */
 export type JobsSheetTerm = {
 	readonly role: "omp.jobs.sheet";
+	readonly anchor?: "top" | "bottom" | "center";
 	readonly running: number;
 	readonly rows: readonly JobsTermRow[];
 	/** Index of the selected job, not counting headings (-1: none). */
@@ -55,37 +56,40 @@ defineRolePainter("col", "omp.jobs.sheet", (node, cx): Block => {
 	const term = termOf<JobsSheetTerm>(node);
 	const width = cx.width;
 	const theme = cx.theme;
-	const rows = [truncate(` Background jobs · ${term.running ?? 0} running`, width)];
+	if (width < 6) return EMPTY_BLOCK;
+	const inner = width - 4;
+	const title = `Background jobs · ${term.running ?? 0} running`;
+	const body: string[] = [];
 	const entries = term.rows ?? [];
 	if (entries.length === 0) {
-		rows.push(truncate(" No background jobs", width));
-		return { rows };
+		body.push(truncate("No background jobs", inner));
+		return { rows: boxRows(theme, title, body, width) };
 	}
 	let jobIndex = 0;
 	for (const entry of entries) {
 		const guide = jobTreeGuide(entry.place, theme.symbols);
 		if (entry.kind === "agent") {
-			rows.push(truncate(`  ${guide}${entry.label}`, width));
+			body.push(truncate(`  ${guide}${entry.label}`, inner));
 			continue;
 		}
 		const marker = jobIndex++ === term.selected ? "> " : "  ";
-		rows.push(truncate(`${marker}${guide}${entry.status}  ${entry.type} ${entry.age}  ${entry.label}`, width));
+		body.push(truncate(`${marker}${guide}${entry.status}  ${entry.type} ${entry.age}  ${entry.label}`, inner));
 	}
 	const detail = term.detail;
-	if (!detail) return { rows };
-	const inner = Math.max(1, width - DETAIL_INDENT.length);
-	const indent = (line: string): string => truncate(`${DETAIL_INDENT}${line}`, width);
-	if (detail.caption) for (const line of wrap(detail.caption, inner)) rows.push(indent(theme.fg("muted", line)));
+	if (!detail) return { rows: boxRows(theme, title, body, width) };
+	const detailInner = Math.max(1, inner - DETAIL_INDENT.length);
+	const indent = (line: string): string => truncate(`${DETAIL_INDENT}${line}`, inner);
+	if (detail.caption) for (const line of wrap(detail.caption, detailInner)) body.push(indent(theme.fg("muted", line)));
 	else if (detail.command !== undefined) {
 		const lines = replaceTabs(detail.command).split("\n");
-		for (const line of lines.slice(0, COMMAND_LINES)) rows.push(indent(line));
-		if (lines.length > COMMAND_LINES) rows.push(indent(`… ${lines.length - COMMAND_LINES} more command lines`));
+		for (const line of lines.slice(0, COMMAND_LINES)) body.push(indent(line));
+		if (lines.length > COMMAND_LINES) body.push(indent(`… ${lines.length - COMMAND_LINES} more command lines`));
 	}
-	if (detail.facts) rows.push(indent(detail.facts));
+	if (detail.facts) body.push(indent(detail.facts));
 	if (detail.widget)
-		for (const line of jobWidgetRows(theme, detail.widget, Math.min(inner, WIDGET_MAX_WIDTH)))
-			rows.push(indent(line));
+		for (const line of jobWidgetRows(theme, detail.widget, Math.min(detailInner, WIDGET_MAX_WIDTH)))
+			body.push(indent(line));
 	const output = (detail.output ?? "").replace(/\n+$/, "");
-	if (output) for (const line of output.split("\n").slice(-OUTPUT_TAIL_LINES)) rows.push(indent(replaceTabs(line)));
-	return { rows };
+	if (output) for (const line of output.split("\n").slice(-OUTPUT_TAIL_LINES)) body.push(indent(replaceTabs(line)));
+	return { rows: boxRows(theme, title, body, width) };
 });

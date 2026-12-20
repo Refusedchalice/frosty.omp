@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { createRoot, resolveChildren, signal, type UiNode } from "@oh-my-pi/pi-tui";
 import { bubbleEvent, bubbleKey, pathTo } from "@oh-my-pi/pi-tui/dispatch";
 import { paintNode, staticEnvironment } from "@oh-my-pi/pi-tui/term/paint";
+import { stripEscapes } from "@oh-my-pi/pi-tui/text/ansi";
 import { currentTheme } from "@oh-my-pi/pi-tui/theme/runtime";
 import {
 	type JobsPanelDetail,
@@ -135,7 +136,10 @@ test("moves selection across a painted heading and cancels a tab without selecti
 		const theme = currentTheme();
 		const env = staticEnvironment(theme);
 		const last = theme.symbols.symbol("tree.last");
-		const groupRows = () => paintNode(env, root, 80).rows.slice(3, 7);
+		const groupRows = () =>
+			paintNode(env, root, 80)
+				.rows.slice(3, 7)
+				.map(row => stripEscapes(row).slice(2, -2).trimEnd());
 		expect(groupRows()).toEqual([
 			`> ${last} running  bash 1.0s  sort ledger`,
 			"  Verify",
@@ -159,6 +163,25 @@ test("moves selection across a painted heading and cancels a tab without selecti
 		expect(groupRows()[3]).toBe("> running  bash 10.0s  run suite");
 		bubbleKey([root], keyFromRaw("x"));
 		expect(cancelled).toEqual(["main", "main"]);
+	});
+});
+
+test("renders the terminal jobs sheet inside a titled rounded box anchored to the bottom (#22777)", () => {
+	withGroupedJobs(root => {
+		const theme = currentTheme();
+		const env = staticEnvironment(theme);
+		const box = theme.symbols.box;
+		const term = (root.props() as { term?: { anchor?: string } }).term;
+		expect(term?.anchor).toBe("bottom");
+
+		const rows = paintNode(env, root, 80).rows.map(stripEscapes);
+		expect(rows[0]?.startsWith(`${box.topLeft}${box.horizontal} Background jobs · 4 running `)).toBe(true);
+		expect(rows[0]?.endsWith(box.topRight)).toBe(true);
+		expect(rows.at(-1)).toBe(`${box.bottomLeft}${box.horizontal.repeat(78)}${box.bottomRight}`);
+		for (const row of rows.slice(1, -1)) {
+			expect(row.startsWith(`${box.vertical} `)).toBe(true);
+			expect(row.endsWith(` ${box.vertical}`)).toBe(true);
+		}
 	});
 });
 
