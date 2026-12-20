@@ -298,6 +298,101 @@ describe("RpcDictationBridge", () => {
 		expect(await stopping).toEqual({ text: "please review this submit." });
 		expect(frames.at(-1)).toEqual(end("cloud", "please review this submit."));
 	});
+
+	test("waits for pending background discovery instead of falling back to local STT (#22977)", async () => {
+		const localFallback = getBundledModel("local", "fluid-speech-pro");
+		const discoveredGateway = {
+			...getBundledModel("openai", "whisper-1"),
+			provider: "gw",
+			id: "whisper-gw",
+			name: "Gateway Whisper",
+		};
+		const settings = Settings.isolated({});
+		settings.setModelRole("dictation", "gw/whisper-gw");
+
+		const discovery = Promise.withResolvers<void>();
+		let discoveryPending = true;
+		let catalog = [localFallback];
+		const registry = {
+			getError: () => undefined,
+			getAvailable: () => catalog,
+			getAll: () => catalog,
+			resolver: vi.fn(() => vi.fn().mockResolvedValue("gw-key")),
+			isBackgroundRefreshPending: () => discoveryPending,
+			awaitBackgroundRefresh: () => discovery.promise,
+		};
+		const downloadSpy = vi.spyOn(downloader, "downloadSttModel").mockResolvedValue(undefined);
+		const transcribeSpy = vi.spyOn(transcription, "transcribeAudio").mockResolvedValue({
+			text: "from discovered gateway",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+		});
+		let onAudio: ((error: Error | null, samples: Float32Array) => void) | undefined;
+		const openMic = vi.fn(async (cb: (error: Error | null, samples: Float32Array) => void) => {
+			onAudio = cb;
+			return { stop: vi.fn() };
+		});
+		const session = { settings, modelRegistry: registry, sessionId: "session-1" } as unknown as AgentSession;
+		const controller = new STTController(openMic, { settings, registry, getSessionId: () => session.sessionId });
+		const { bridge, frames } = harness(controller, session);
+
+		const starting = bridge.start("cold-discovery");
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(downloadSpy).not.toHaveBeenCalled();
+		expect(openMic).not.toHaveBeenCalled();
+
+		// Discovery finishes and adds the configured gateway transcription model.
+		catalog = [localFallback, discoveredGateway];
+		discoveryPending = false;
+		discovery.resolve();
+
+		await starting;
+		expect(downloadSpy).not.toHaveBeenCalled();
+		expect(openMic).toHaveBeenCalledTimes(1);
+
+		onAudio?.(null, new Float32Array([0.2, -0.2]));
+		expect(await bridge.stop()).toEqual({ text: "from discovered gateway" });
+		expect(transcribeSpy).toHaveBeenCalledTimes(1);
+		expect(registry.resolver).toHaveBeenCalledWith(discoveredGateway, "session-1");
+		expect(frames.at(-1)).toEqual(end("cold-discovery", "from discovered gateway"));
+	});
+
+	test("cancels dictation_start via dictation_stop while background discovery is still pending (#22977)", async () => {
+		const localFallback = getBundledModel("local", "fluid-speech-pro");
+		const settings = Settings.isolated({});
+		settings.setModelRole("dictation", "gw/whisper-gw");
+
+		const discovery = Promise.withResolvers<void>();
+		const registry = {
+			getError: () => undefined,
+			getAvailable: () => [localFallback],
+			getAll: () => [localFallback],
+			resolver: vi.fn(() => vi.fn().mockResolvedValue("gw-key")),
+			isBackgroundRefreshPending: () => true,
+			awaitBackgroundRefresh: () => discovery.promise,
+		};
+		const downloadSpy = vi.spyOn(downloader, "downloadSttModel").mockResolvedValue(undefined);
+		const openMic = vi.fn(async () => ({ stop: vi.fn() }));
+		const session = { settings, modelRegistry: registry, sessionId: "session-1" } as unknown as AgentSession;
+		const controller = new STTController(openMic, { settings, registry, getSessionId: () => session.sessionId });
+		const { bridge, frames } = harness(controller, session);
+
+		const started = bridge.start("cancel-discovery").catch((err: unknown) => err);
+		await Promise.resolve();
+		expect(await bridge.stop()).toEqual({ text: "" });
+		expect(await started).toHaveProperty("message", "Dictation start cancelled");
+		expect(downloadSpy).not.toHaveBeenCalled();
+		expect(openMic).not.toHaveBeenCalled();
+		expect(frames).toEqual([state("cancel-discovery", "starting"), end("cancel-discovery", "")]);
+		discovery.resolve();
+	});
 });
 
 type Frame = Record<string, unknown>;

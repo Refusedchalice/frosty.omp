@@ -61,6 +61,8 @@ function stopLateRecorder(recorder: CaptureHandle): void {
 
 interface SttRegistry extends ModelBrowserRegistry {
 	resolver(model: Model<Api>, sessionId?: string): ApiKeyResolver;
+	awaitBackgroundRefresh?(): Promise<void>;
+	isBackgroundRefreshPending?(): boolean;
 }
 
 export interface STTControllerDependencies {
@@ -265,8 +267,41 @@ export class STTController {
 		}
 	}
 
+	#shouldWaitForDiscovery(first: RoleChainCandidate | undefined): boolean {
+		if (!this.#registry?.awaitBackgroundRefresh) return false;
+		if (this.#registry.isBackgroundRefreshPending && !this.#registry.isBackgroundRefreshPending()) return false;
+		// Wait when an explicitly configured dictation role missed (or fell back to a replacement),
+		// or when offline mode has no matching candidate yet; skip the wait on catalog hits and
+		// default online local dictation so slow discovery never delays ready models (#22977).
+		const role = this.#settings.getModelRole("dictation")?.trim();
+		if (!first) return Boolean(role) || cfgOffline.get(this.#settings);
+		return Boolean(role) && (first.replaces !== undefined || !first.explicit);
+	}
+
+	async #waitForDiscovery(signal: AbortSignal): Promise<void> {
+		const refresh = this.#registry?.awaitBackgroundRefresh?.();
+		if (!refresh || signal.aborted) return;
+		let onAbort: (() => void) | undefined;
+		try {
+			await Promise.race([
+				refresh,
+				new Promise<void>(resolve => {
+					onAbort = () => resolve();
+					signal.addEventListener("abort", onAbort, { once: true });
+				}),
+			]);
+		} finally {
+			if (onAbort) signal.removeEventListener("abort", onAbort);
+		}
+	}
+
 	async #startWith(editor: SttTarget, options: SttCallbacks, signal: AbortSignal): Promise<void> {
-		const first = this.#resolveCandidate();
+		let first = this.#resolveCandidate();
+		if (this.#shouldWaitForDiscovery(first)) {
+			await this.#waitForDiscovery(signal);
+			if (signal.aborted) return;
+			first = this.#resolveCandidate();
+		}
 		if (cfgOffline.get(this.#settings) && !first) {
 			options.showWarning("No dictation model matches the active session provider in offline mode.");
 			return;
