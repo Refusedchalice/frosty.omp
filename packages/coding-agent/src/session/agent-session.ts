@@ -432,6 +432,7 @@ import type {
 import { SHUTDOWN_CONSOLIDATE_BUDGET_MS } from "./agent-session-types";
 import { writeArtifact } from "./artifacts";
 import { type PowerAssertionHandle, startPowerAssertion } from "./power-assertion-backend";
+import { isBlockedByDialog, subscribeBlockedStatus } from "../utils/run-status";
 import { renderAttachmentSourceNotice, renderAudioAttachmentSourceNotice } from "./attachment-source-notice";
 import { imageAttachmentSource, tagImageAttachmentSource } from "../utils/image-source";
 import { persistSessionMediaFile, resolveSessionMediaPath } from "../utils/media-file";
@@ -1348,6 +1349,8 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 	}
 
 	#powerAssertion: PowerAssertionHandle | undefined;
+	#agentPaused = false;
+	#dialogBlocked = isBlockedByDialog();
 	#scopedModelsRefresher: (() => Promise<void>) | undefined;
 	readonly scopedModelsFromSettings: boolean;
 
@@ -1938,7 +1941,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	#acquirePowerAssertion(): void {
 		if (isBunTestRuntime()) return;
-		if (this.#powerAssertion) return;
+		if (this.#powerAssertion || this.#agentPaused || this.#dialogBlocked) return;
 		const options = powerAssertionOptions(cfgPowerSleepPrevention.get(this.settings));
 		if (!options) return;
 		this.#powerAssertion = startPowerAssertion(options);
@@ -1957,6 +1960,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 
 	/** Suspend turn-scoped sleep prevention only once the agent has actually parked. */
 	#onAgentPauseChange(paused: boolean): void {
+		this.#agentPaused = paused;
 		this.#projectMoveWake?.();
 		if (paused) {
 			this.#releasePowerAssertion();
@@ -1964,6 +1968,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		} else if (this.#promptInFlightCount > 0) {
 			this.#acquirePowerAssertion();
 			this.#resumeComputerTurn();
+		}
+	}
+
+	/** Release idle-sleep hold while blocked waiting on a user dialog (`ask`, approval, etc.; issue #22932). */
+	#onDialogBlockChange(blocked: boolean): void {
+		this.#dialogBlocked = blocked;
+		if (blocked) {
+			this.#releasePowerAssertion();
+		} else if (this.#promptInFlightCount > 0 && !this.#agentPaused) {
+			this.#acquirePowerAssertion();
 		}
 	}
 
@@ -3950,6 +3964,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		this.#unsubscribeAgent = this.agent.subscribe(this.#handleAgentEvent);
 		this.#unsubscribeQueueChange = this.agent.onQueueChange(() => this.#handleAgentQueueChange());
 		this.addDisposer(this.agent.onPauseChange(paused => this.#onAgentPauseChange(paused)));
+		this.addDisposer(subscribeBlockedStatus(blocked => this.#onDialogBlockChange(blocked)));
 		cfgModelRoles.listen(this, () => this.#advisors.reconcileModelRoles());
 		// A role or thinking edit `/settings` or `cfg://` made to this session's preset: record it for a resume.
 		this.addDisposer(this.settings.onSessionModelPresetEdit(() => this.#recordModelPreset()));

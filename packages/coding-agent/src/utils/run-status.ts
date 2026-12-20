@@ -139,10 +139,45 @@ const promptZones = signal(true);
  */
 export const promptZonesEnabled: Accessor<boolean> = () => promptZones();
 
+const blockedListeners = new Set<(blocked: boolean) => void>();
+let lastBlocked = false;
+
+function notifyBlockedListeners(): void {
+	const blocked = runtime.dialogs.length > 0;
+	if (blocked === lastBlocked) return;
+	lastBlocked = blocked;
+	for (const listener of blockedListeners) {
+		try {
+			listener(blocked);
+		} catch {
+			// Best-effort notification for power-assertion and status subscribers.
+		}
+	}
+}
+
+/** True while a blocking user dialog (`ask`, approval, plan review, interactive console) is open. */
+export function isBlockedByDialog(): boolean {
+	return runtime.dialogs.length > 0;
+}
+
+/** Subscribe to transitions into/out of a blocking user dialog (used to pause idle-sleep holds, #22932). */
+export function subscribeBlockedStatus(listener: (blocked: boolean) => void): () => void {
+	blockedListeners.add(listener);
+	return () => {
+		blockedListeners.delete(listener);
+	};
+}
+
 function syncPromptZones(): void {
 	const { state } = shownStatus();
+	// Issue #22924: Zellij consumes OSC 7501 natively, but multiplexer panes skip the
+	// OSC 7501 feature-query probe (`runtime.supported` stays false). Suppress OSC 133
+	// prompt marks under Zellij too while holding `working`/`blocked` so redraws never
+	// wipe Zellij's tab indicator.
 	const hasDroppableRecord =
-		runtime.reported !== undefined && runtime.supported && (state === "working" || state === "blocked");
+		runtime.reported !== undefined &&
+		(runtime.supported || Boolean(process.env.ZELLIJ)) &&
+		(state === "working" || state === "blocked");
 	promptZones.set(!hasDroppableRecord);
 }
 
@@ -182,11 +217,13 @@ export function holdBlockedStatus(status: BlockedStatus): () => void {
 	const hold = { ...status };
 	runtime.dialogs.push(hold);
 	publish();
+	notifyBlockedListeners();
 	return () => {
 		const index = runtime.dialogs.indexOf(hold);
 		if (index === -1) return;
 		runtime.dialogs.splice(index, 1);
 		publish();
+		notifyBlockedListeners();
 	};
 }
 
@@ -229,6 +266,7 @@ export function resendProgramStatus(): void {
 export function initProgramStatus(options?: { startupRun?: boolean }): void {
 	runtime.disposed = false;
 	runtime.dialogs.length = 0;
+	notifyBlockedListeners();
 	runtime.startup = undefined;
 	runtime.supported = false;
 	if (options?.startupRun) {
@@ -260,5 +298,7 @@ export function disposeProgramStatus(): void {
 	clear();
 	runtime.disposed = true;
 	runtime.supported = false;
+	runtime.dialogs.length = 0;
+	notifyBlockedListeners();
 	syncPromptZones();
 }
