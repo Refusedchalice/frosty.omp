@@ -5,7 +5,7 @@ import type { AsyncJob, AsyncJobManagerApi } from "../async";
 import { heldShellProcesses } from "../exec/bash-executor";
 import { shellJobController } from "../exec/shell-job-controller";
 import { killLeftoverProcesses, type LeftoverProcess, listLeftoverProcesses } from "../exec/session-processes";
-import { listRegisteredServicePids } from "../launch/services";
+import { listRegisteredServicePids, listRegisteredServiceTags } from "../launch/services";
 import leftoverProcessesPrompt from "../prompts/system/leftover-processes.md" with { type: "text" };
 import type { ToolSession } from "../tools";
 import { canManageServices } from "../o2ctl/services";
@@ -126,26 +126,37 @@ export class LeftoverProcessTracker {
 		// Services started by the bash tool carry the tag too: only consult the daemon when
 		// there is something to exclude them from.
 		let servicePids: number[];
+		let serviceTags: ReadonlySet<string> | undefined;
 		try {
-			servicePids = await listRegisteredServicePids(AbortSignal.timeout(SERVICE_LIST_TIMEOUT_MS));
+			const timeout = AbortSignal.timeout(SERVICE_LIST_TIMEOUT_MS);
+			servicePids = await listRegisteredServicePids(timeout);
+			if (leftovers.some(proc => proc.serviceTag !== undefined)) {
+				serviceTags = await listRegisteredServiceTags(timeout);
+			}
 		} catch (error) {
 			logger.warn("Leftover processes: service list failed; leaving processes alone", { error: String(error) });
 			return undefined;
 		}
-		return this.#listOutsideJobs(sessionId, servicePids);
+		return this.#listOutsideJobs(sessionId, servicePids, serviceTags);
 	}
 
 	/**
-	 * Leftover roots outside `excludedPids` and the running jobs' processes. A running job keeps starting externals (a
-	 * watcher loop's `sleep`), so its pids are read right before the scan and again once the process table is read,
-	 * both before roots are chosen: one it started in between, or under a wrapper it started then, is left out too.
+	 * Leftover roots outside `excludedPids`, live service tags, and the running jobs' processes. A running job keeps
+	 * starting externals (a watcher loop's `sleep`), so its pids are read right before the scan and again once the
+	 * process table is read, both before roots are chosen: one it started in between, or under a wrapper it started
+	 * then, is left out too.
 	 */
-	#listOutsideJobs(sessionId: string, excludedPids: readonly number[]): LeftoverProcess[] {
+	#listOutsideJobs(
+		sessionId: string,
+		excludedPids: readonly number[],
+		excludedServiceTags?: ReadonlySet<string>,
+	): LeftoverProcess[] {
 		return listLeftoverProcesses(
 			sessionId,
 			heldShellProcesses(sessionId),
 			[...excludedPids, ...this.#runningJobPids()],
 			() => this.#runningJobPids(),
+			excludedServiceTags,
 		);
 	}
 

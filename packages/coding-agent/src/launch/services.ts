@@ -20,6 +20,7 @@ import {
 	type UnitScope,
 	type UnitSnapshot,
 } from "../daemon/protocol";
+import { BASH_SESSION_ENV, withBashServiceTag } from "../exec/session-processes";
 import { shellProcessCommand } from "../exec/shell-process";
 import { shellJobController } from "../exec/shell-job-controller";
 import { isUrlPath } from "../internal-urls/url-filesystem";
@@ -298,11 +299,35 @@ async function serviceRef(
 	return { kind: SERVICE_KIND, scope: await sessionScope(session), key: name };
 }
 
+/** Stable service identity suffix carried in `OMP_BASH_SESSION` so double-forked helpers stay attributed to their unit (#22980). */
+export function serviceProcessTag(scope: UnitScope, key: string): string {
+	const scopePart =
+		scope.kind === "global"
+			? "global"
+			: scope.kind === "project"
+				? `project/${encodeURIComponent(scope.dir)}`
+				: `session/${encodeURIComponent(scope.id)}`;
+	return `${scopePart}/${encodeURIComponent(key)}`;
+}
+
 /** Exclusions for leftover cleanup, across projects. Does not subscribe or change a session's owned units. */
 export async function listRegisteredServicePids(signal: AbortSignal): Promise<number[]> {
 	const client = await untilAborted(signal, daemonClient);
 	const { units } = await client.request({ op: "list", kind: SERVICE_KIND }, signal);
 	return units.flatMap(unit => unit.pids);
+}
+
+/** Active service tags for excluding double-forked helpers of live services (#22980). */
+export async function listRegisteredServiceTags(signal: AbortSignal): Promise<Set<string>> {
+	const client = await untilAborted(signal, daemonClient);
+	const { units } = await client.request({ op: "list", kind: SERVICE_KIND }, signal);
+	const tags = new Set<string>();
+	for (const unit of units) {
+		if (unit.pids.length > 0 || !TERMINAL_STATES.has(unit.state)) {
+			tags.add(serviceProcessTag(unit.scope, unit.key));
+		}
+	}
+	return tags;
 }
 
 export async function listServices(session: ToolSession, signal?: AbortSignal): Promise<UnitSnapshot[]> {
@@ -452,13 +477,19 @@ export async function startService(
 	// its script makes. A URL directory is entered by that shell; the process starts on the host.
 	const urlCwd = params.cwd !== undefined && isUrlPath(params.cwd) ? params.cwd : undefined;
 	const source = params.seed ? await writeServiceSeed(scope, params.name, params.seed) : undefined;
+	const serviceEnv: Record<string, string> = { ...shell.env, ...params.env };
+	if (serviceEnv[BASH_SESSION_ENV]) {
+		serviceEnv[BASH_SESSION_ENV] =
+			withBashServiceTag(serviceEnv[BASH_SESSION_ENV], serviceProcessTag(scope, params.name)) ??
+			serviceEnv[BASH_SESSION_ENV];
+	}
 	const proc: ProcSpec = {
 		...shellProcessCommand({
 			command: `${shell.prefix ? `${shell.prefix} ` : ""}${params.command}`,
 			source,
 			cwd: urlCwd,
 		}),
-		env: { ...shell.env, ...params.env },
+		env: serviceEnv,
 		cwd: serviceDirectory(urlCwd === undefined ? params.cwd : undefined, session.cwd),
 		pty: params.pty ?? true,
 		ready: ready

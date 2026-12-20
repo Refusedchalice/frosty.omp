@@ -470,4 +470,50 @@ describe.skipIf(process.platform === "win32")("AgentSession leftover background 
 		expect(extensionRunner.emitSessionStop).toHaveBeenCalledTimes(1);
 		await session.dispose();
 	});
+
+	it("excludes a running bash service's double-forked helper from reminders and session-end reap (#22980)", async () => {
+		const jobs = new AsyncJobManager({});
+		const session = createSession({ asyncJobManager: jobs });
+		const serviceTag = services.serviceProcessTag({ kind: "project", dir: harness.cwd }, "svc");
+		// Double-forked helper reparented to init (ppid = 1, sid != pid), inheriting the service's OMP_BASH_SESSION tag.
+		const helper: TaggedProcess = {
+			...sentinel(1, 1, "chrome_crashpad_handler"),
+			envValue: bashSessionTag(sessionManager.getSessionId(), serviceTag),
+		};
+		const serviceMain: TaggedProcess = {
+			...sentinel(2, 1, "sleep 601"),
+			envValue: bashSessionTag(sessionManager.getSessionId(), serviceTag),
+		};
+		let activeTags = new Set<string>([serviceTag]);
+		const listPids = vi.spyOn(services, "listRegisteredServicePids").mockResolvedValue([serviceMain.pid]);
+		const listTags = vi
+			.spyOn(services, "listRegisteredServiceTags")
+			.mockImplementation(async () => new Set(activeTags));
+		const killSpy = vi.spyOn(natives, "killProcessFamily").mockReturnValue(0);
+
+		await withStubbedTable(
+			jobs,
+			() => {},
+			session,
+			() => [serviceMain, helper],
+			() => [],
+			async () => {
+				// While the service is live, its double-forked helper is neither reported nor reaped.
+				expect(await stopTurn(session)).toEqual([]);
+				expect(listTags).toHaveBeenCalledTimes(1);
+
+				// Once the service is no longer active, an orphaned helper becomes reportable.
+				activeTags = new Set();
+				const [reminder] = await stopTurn(session);
+				expect(reminder).toContain(`pid ${helper.pid} (&,`);
+				expect(reminder).not.toContain(`pid ${serviceMain.pid}`);
+
+				// While the service is live again at session end, dispose does not reap the helper.
+				activeTags = new Set([serviceTag]);
+				await session.dispose();
+				expect(killSpy).not.toHaveBeenCalled();
+			},
+			[listPids, listTags, killSpy],
+		);
+	});
 });

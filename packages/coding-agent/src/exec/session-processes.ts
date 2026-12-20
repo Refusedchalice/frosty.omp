@@ -27,10 +27,29 @@ export const BASH_SESSION_ENV = "OMP_BASH_SESSION";
 
 /**
  * {@link BASH_SESSION_ENV} value for the processes this omp process's bash calls start under
- * `sessionId`; empty when there is no session.
+ * `sessionId`; empty when there is no session. An optional `serviceTag` attributes a daemon
+ * service and any double-forked helpers it spawns back to that registered service unit (#22980).
  */
-export function bashSessionTag(sessionId: string): string {
-	return sessionId ? `${sessionId}@${process.pid}` : "";
+export function bashSessionTag(sessionId: string, serviceTag?: string): string {
+	if (!sessionId) return "";
+	return serviceTag ? `${sessionId}@${process.pid}#${serviceTag}` : `${sessionId}@${process.pid}`;
+}
+
+/** Attaches `serviceTag` to an existing `OMP_BASH_SESSION` value (`sessionId@pid` -> `sessionId@pid#serviceTag`). */
+export function withBashServiceTag(envValue: string | undefined, serviceTag: string): string | undefined {
+	if (!envValue || !serviceTag) return envValue;
+	const hash = envValue.indexOf("#");
+	const base = hash === -1 ? envValue : envValue.slice(0, hash);
+	return `${base}#${serviceTag}`;
+}
+
+/** Extracts the service identity suffix from an `OMP_BASH_SESSION` value, if any. */
+export function parseBashServiceTag(envValue: string | undefined): string | undefined {
+	if (!envValue) return undefined;
+	const hash = envValue.indexOf("#");
+	if (hash === -1) return undefined;
+	const tag = envValue.slice(hash + 1);
+	return tag.length > 0 ? tag : undefined;
 }
 
 /** A leftover root: `nohup` when it ignores SIGHUP, else `&`. */
@@ -40,6 +59,8 @@ export interface LeftoverProcess {
 	/** ms since the epoch */
 	startedAt: number;
 	kind: "&" | "nohup";
+	/** Registered daemon service identity carried by `OMP_BASH_SESSION`, when spawned by a service. */
+	serviceTag?: string;
 }
 
 /**
@@ -59,6 +80,7 @@ export function listLeftoverProcesses(
 	held: readonly HeldProcess[],
 	excludedPids: Iterable<number>,
 	excludedAfterScan: () => Iterable<number>,
+	excludedServiceTags?: ReadonlySet<string>,
 ): LeftoverProcess[] {
 	if (!sessionId) return [];
 	const procs = ownedTagged(sessionId, listProcessesWithEnvPrefix(BASH_SESSION_ENV, `${sessionId}@`));
@@ -69,7 +91,13 @@ export function listLeftoverProcesses(
 	const excluded = new Set(excludedPids);
 	for (const pid of excludedAfterScan()) excluded.add(pid);
 	const ownTag = bashSessionTag(sessionId);
-	for (const proc of procs) if (detachedItself(proc, ownTag)) excluded.add(proc.pid);
+	for (const proc of procs) {
+		if (detachedItself(proc, ownTag)) excluded.add(proc.pid);
+		if (excludedServiceTags && excludedServiceTags.size > 0) {
+			const serviceTag = parseBashServiceTag(proc.envValue);
+			if (serviceTag && excludedServiceTags.has(serviceTag)) excluded.add(proc.pid);
+		}
+	}
 	// Real ppids for pids the env scan misses (macOS hides the env of Apple-signed binaries),
 	// resolved in batched snapshots so the walk costs a couple of scans, not one per ancestor.
 	const realPpids = new Map<number, number>();
@@ -115,7 +143,11 @@ export function ownedTagged(
 ): TaggedProcess[] {
 	const prefix = `${sessionId}@`;
 	const ownerOf = (proc: TaggedProcess): number | undefined => {
-		const owner = proc.envValue?.startsWith(prefix) ? proc.envValue.slice(prefix.length) : "";
+		if (!proc.envValue?.startsWith(prefix)) return undefined;
+		const rest = proc.envValue.slice(prefix.length);
+		const hash = rest.indexOf("#");
+		const owner = hash === -1 ? rest : rest.slice(0, hash);
+		if (hash !== -1 && hash === rest.length - 1) return undefined;
 		return /^[1-9]\d*$/.test(owner) ? Number(owner) : undefined;
 	};
 	const foreign = new Set<number>();
@@ -152,11 +184,13 @@ export function leftoverRoots(
 	if (excluded.size === 0) {
 		for (const proc of tagged) {
 			if (byPid.has(proc.ppid)) continue;
+			const serviceTag = parseBashServiceTag(proc.envValue);
 			roots.push({
 				pid: proc.pid,
 				command: proc.command,
 				startedAt: proc.startedAt,
 				kind: proc.ignoresHangup || detached.has(proc.pid) ? "nohup" : "&",
+				...(serviceTag ? { serviceTag } : {}),
 			});
 		}
 		return roots;
@@ -181,11 +215,13 @@ export function leftoverRoots(
 	};
 	for (const proc of tagged) {
 		if (byPid.has(proc.ppid) || excludedRoots.has(proc.pid) || underExcluded(proc)) continue;
+		const serviceTag = parseBashServiceTag(proc.envValue);
 		roots.push({
 			pid: proc.pid,
 			command: proc.command,
 			startedAt: proc.startedAt,
 			kind: proc.ignoresHangup || detached.has(proc.pid) ? "nohup" : "&",
+			...(serviceTag ? { serviceTag } : {}),
 		});
 	}
 	return roots;
