@@ -5084,6 +5084,7 @@ export function anthropicModelManagerOptions(config?: ProviderConfig): ModelMana
 					provider: "anthropic",
 					baseUrl: discoveryBaseUrl,
 					headers: buildAnthropicDiscoveryHeaders(apiKey, discoveryBaseUrl),
+					filterModel: (_entry, model) => !isExcludedModel("anthropic", model.id),
 					mapModel: (entry, defaults) => ({
 						...(references.get(defaults.id) ?? defaults),
 						id: defaults.id,

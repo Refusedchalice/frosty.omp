@@ -1,17 +1,19 @@
+import { isExcludedModel } from "./compat/behavior";
 import { classifyModel } from "./compat/taxonomy";
 import { modelMatchesHost } from "./hosts";
 import { getCatalogProvider, getCatalogProviders, openModelCatalog } from "./model-catalog-format";
 import modelsData from "./models.json" with { type: "json" };
 import { dueEffectiveRate } from "./pricing";
-import type {
-	Api,
-	EffectiveTokenCost,
-	Model,
-	ModelCost,
-	ModelPricingStatus,
-	TimeBasedCost,
-	TokenCost,
-	Usage,
+import {
+	type Api,
+	type EffectiveTokenCost,
+	type Model,
+	type ModelCost,
+	type ModelPricingStatus,
+	runnerApiKind,
+	type TimeBasedCost,
+	type TokenCost,
+	type Usage,
 } from "./types";
 
 /**
@@ -84,13 +86,27 @@ export function getBundledProviders(): readonly GeneratedProvider[] {
 	return bundledProviders;
 }
 
-/** List a provider's bundled models; nested catalog values are shared and must not be mutated. */
+function isExcludedBundledRow(provider: string, model: Model<Api>): boolean {
+	// `exclude-models` targets chat rows (retired/non-chat SKUs), never dedicated
+	// runner seeds (`kind` or `runnerApiKind(model.api)` such as `xai-stt`) (#22981).
+	if (model.kind && model.kind !== "chat") return false;
+	if (runnerApiKind(model.api) !== undefined) return false;
+	return isExcludedModel(provider, model.id);
+}
+
+/** List a provider's active bundled models (excluding models retired via `exclude-models`, #22981). */
 export function getBundledModels(provider: GeneratedProvider): Model<Api>[] {
 	const models = getProviderModels(provider);
-	return models ? (Array.from(models.values()) as Model<Api>[]) : [];
+	if (!models) return [];
+	const out: Model<Api>[] = [];
+	for (const model of models.values()) {
+		if (!isExcludedBundledRow(provider, model)) out.push(model);
+	}
+	return out;
 }
 
 const bundledSlices = new Map<string, readonly Model<Api>[]>();
+const filteredSliceProviders = new Set<string>();
 const kSliceProvider = Symbol("bundledSlice.provider");
 const emptySlice: readonly Model<Api>[] = Object.freeze([]);
 
@@ -100,7 +116,9 @@ export function getBundledModelSlice(provider: GeneratedProvider): readonly Mode
 	if (cached) return cached;
 	const models = getProviderModels(provider);
 	if (!models) return emptySlice;
-	const slice = Array.from(models.values());
+	const all = Array.from(models.values());
+	const slice = all.filter(model => !isExcludedBundledRow(provider, model));
+	if (slice.length !== all.length) filteredSliceProviders.add(provider);
 	Object.defineProperty(slice, kSliceProvider, { value: provider });
 	Object.freeze(slice);
 	bundledSlices.set(provider, slice);
@@ -119,16 +137,23 @@ export function isBundledModelSlice(models: readonly unknown[]): boolean {
 
 /** Digest of a nonempty bundled slice, without decoding its rows. Empty and legacy slices use the normal resolver. */
 export function getBundledProviderModelHash(provider: string): string | undefined {
+	if (filteredSliceProviders.has(provider)) return undefined;
+	const row = catalog.data.providers.find(candidate => candidate[0] === provider);
+	if (!row || !row[2].length) return undefined;
+	if (row[2].some(entry => isExcludedModel(provider, entry[0]))) {
+		const slice = getBundledModelSlice(provider);
+		if (slice.length === 0 || filteredSliceProviders.has(provider)) return undefined;
+	}
 	const hash = catalog.data.providerHashes?.[provider];
-	return typeof hash === "string" && catalog.data.providers.find(row => row[0] === provider)?.[2].length
-		? hash
-		: undefined;
+	return typeof hash === "string" ? hash : undefined;
 }
 
 /** Only unmodified generator-materialized slices have a precomputed content digest. */
 export function getBundledModelSliceHash(models: readonly unknown[]): string | undefined {
 	const provider = bundledSliceProvider(models);
-	return provider === undefined ? undefined : catalog.data.providerHashes?.[provider];
+	return provider === undefined || filteredSliceProviders.has(provider)
+		? undefined
+		: catalog.data.providerHashes?.[provider];
 }
 
 /** Resolve display semantics without mistaking an absent rate card for a free model. */
