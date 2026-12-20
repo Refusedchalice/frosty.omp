@@ -960,6 +960,71 @@ describe("ACP agent", () => {
 		).rejects.toMatchObject({ code: -32002 });
 	});
 
+	it("forks a stored session read-only without opening or mutating the source file (#22860)", async () => {
+		const harness = await createHarness();
+		const stored = await storeSession(harness, [
+			userMessage("run eval"),
+			toolResult("eval-1", "eval", "ok"),
+			makeAssistantMessage("done"),
+		]);
+		const sourcePath = stored.sessionManager.getSessionFile()!;
+		const sourceBytesBefore = await fs.promises.readFile(sourcePath, "utf8");
+		const switchedPaths: string[] = [];
+		const origSwitchSession = FakeAgentSession.prototype.switchSession;
+		const switchSpy = spyOn(FakeAgentSession.prototype, "switchSession").mockImplementation(async function (
+			this: FakeAgentSession,
+			sessionPath: string,
+		) {
+			switchedPaths.push(sessionPath);
+			// Simulate another live process holding the source publish lease when eval-state-context
+			// would be appended during switchSession on the source file.
+			if (path.resolve(sessionPath) === path.resolve(sourcePath)) {
+				throw new Error(`SessionLockError: another writer holds the publish lease for ${sourcePath}`);
+			}
+			const ok = await origSwitchSession.call(this, sessionPath);
+			this.sessionManager.appendCustomMessageEntry("eval-state-context", "runtime snapshot", false);
+			await this.sessionManager.flush();
+			return ok;
+		});
+
+		const forked = await harness.agent.unstable_forkSession({
+			sessionId: stored.sessionId,
+			cwd: harness.cwdA,
+			mcpServers: [],
+		});
+		expectAcpStructure(zForkSessionResponse, forked);
+		expect(forked.sessionId).not.toBe(stored.sessionId);
+		expect(switchedPaths).toHaveLength(1);
+		expect(path.resolve(switchedPaths[0]!)).not.toBe(path.resolve(sourcePath));
+
+		// Source session file was never modified; eval-state-context landed only in the fork.
+		expect(await fs.promises.readFile(sourcePath, "utf8")).toBe(sourceBytesBefore);
+		const forkedSession = harness.findSession(forked.sessionId)!;
+		expect(forkedSession.sessionManager.getHeader()?.parentSession).toBe(stored.sessionId);
+		expect(forkedSession.sessionManager.buildSessionContext().messages).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ role: "user", content: "run eval" }),
+				expect.objectContaining({ role: "custom", customType: "eval-state-context" }),
+			]),
+		);
+
+		// Cancelled switch cleans up the newly forked file on disk.
+		let cancelledForkPath: string | undefined;
+		switchSpy.mockImplementationOnce(async sessionPath => {
+			cancelledForkPath = sessionPath;
+			return false;
+		});
+		await expect(
+			harness.agent.unstable_forkSession({
+				sessionId: stored.sessionId,
+				cwd: harness.cwdA,
+				mcpServers: [],
+			}),
+		).rejects.toThrow(`ACP session fork was cancelled: ${stored.sessionId}`);
+		expect(cancelledForkPath).toBeDefined();
+		expect(fs.existsSync(cancelledForkPath!)).toBe(false);
+	});
+
 	it("switches plan mode through /plan like the mode selector", async () => {
 		const { harness, sessionId, session } = await openSession({}, () => cfgPlanEnabled.set(Settings.instance, true));
 		await promptText(harness, sessionId, "/plan on");

@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { AgentBusyError, type AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
@@ -2031,23 +2032,46 @@ export class AcpAgent implements Agent {
 
 	async #forkManagedSession(params: ForkSessionRequest): Promise<ManagedSessionRecord> {
 		const sourcePath = await this.#resolveForkSourceSessionPath(params.sessionId);
+		const resolvedCwd = path.resolve(params.cwd);
 		const { session, setToolUIContext } = normalizeCreatedAcpSession(
-			await this.#createSession(path.resolve(params.cwd), {
+			await this.#createSession(resolvedCwd, {
 				interactivePrompts: this.#clientCapabilities?.elicitation?.form != null,
 			}),
 		);
+		let forkedManager: SessionManager | undefined;
+		let forkPath: string | undefined;
 		try {
-			const success = await session.switchSession(sourcePath);
+			// Copy the source read-only first via SessionManager.forkFrom (same path as `omp --fork`)
+			// so switching onto the fork writes eval-state-context and session_exit only to the new
+			// fork file instead of acquiring a publish lease on a live source session (#22860).
+			const sessionDir = session.sessionManager.getSessionDir() || undefined;
+			forkedManager = await SessionManager.forkFrom(sourcePath, resolvedCwd, sessionDir, undefined, {
+				trigger: "fork",
+				repairInterruptedTail: true,
+			});
+			forkPath = forkedManager.getSessionFile();
+			await forkedManager.close();
+			forkedManager = undefined;
+			if (!forkPath) {
+				throw new Error(`ACP session fork failed: ${params.sessionId}`);
+			}
+			const success = await session.switchSession(forkPath);
 			if (!success) {
 				throw new Error(`ACP session fork was cancelled: ${params.sessionId}`);
 			}
-			const forked = await session.fork();
-			if (!forked) {
-				throw new Error(`ACP session fork failed: ${params.sessionId}`);
-			}
 			await this.#leaveJournaledPlanMode(session);
 		} catch (error) {
+			if (forkedManager) {
+				try {
+					await forkedManager.close();
+				} catch {
+					// Ignore cleanup errors during fork rollback.
+				}
+			}
 			await this.#disposeStandaloneSession(session);
+			if (forkPath) {
+				await fs.promises.rm(forkPath, { force: true }).catch(() => {});
+			}
 			throw error;
 		}
 		return await this.#registerPreparedSession(session, params.mcpServers ?? [], setToolUIContext);
