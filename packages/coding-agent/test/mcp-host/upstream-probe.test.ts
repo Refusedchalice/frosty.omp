@@ -59,6 +59,33 @@ describe("era probe of a subprocess server", () => {
 		expect(deps.pids.some(isAlive)).toBe(false);
 	});
 
+	it("classifies a Python SDK 2.x style dual-era server that refuses late server/discover with -32600 as modern", async () => {
+		const deps = realDeps();
+		const result = await mcpUpstreams.probe(stdioSpec(path.join(FIXTURES, "dual-era-mcp.ts"), ["-32600"]), deps);
+
+		expect(result.era).toBe("modern");
+		expect(result.discover?.supportedVersions).toEqual([PROTOCOL_VERSION]);
+		expect(result.discover?.instructions).toBe(DUAL_ERA_INSTRUCTIONS);
+		expect(deps.pids).toHaveLength(2);
+		expect(deps.pids.some(isAlive)).toBe(false);
+	});
+
+	it("keeps a handshake-only server that refuses server/discover with -32600 classified as legacy", async () => {
+		const deps = realDeps();
+		const result = await mcpUpstreams.probe(
+			stdioSpec(path.join(FIXTURES, "dual-era-mcp.ts"), ["-32600", "--legacy-only"]),
+			deps,
+		);
+
+		expect(result.era).toBe("legacy");
+		expect(result.discover?._meta?.[MCPMeta.serverInfo]).toEqual({
+			name: "dual-era-fixture",
+			version: "1.0.0",
+		});
+		expect(deps.pids).toHaveLength(2);
+		expect(deps.pids.some(isAlive)).toBe(false);
+	});
+
 	it("treats an ordinary method-not-found answer to server/discover as legacy", async () => {
 		const deps = realDeps();
 		const log = path.join(import.meta.dir, `.probe-frames-${process.pid}.log`);

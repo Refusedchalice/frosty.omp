@@ -899,10 +899,10 @@ function eraOfDiscoverError(error: unknown): McpEra | undefined {
  * Probe a subprocess with `initialize` first: the handshake era requires it as
  * the very first request — strict servers such as rmcp exit on anything else —
  * and `server/discover`, asked only once the handshake is done, names the
- * modern ones. A server that refuses that late `server/discover` as an unknown
- * method may still be of both eras with the era pinned by the first request,
- * as the TypeScript SDK v2's `serveStdio` does; a second process asked
- * `server/discover` first settles it.
+ * modern ones. A server that refuses that late `server/discover` with a
+ * JSON-RPC error (such as `-32601` in TypeScript SDK v2 or `-32600` in Python
+ * SDK 2.x) may still be of both eras with the era pinned by the first request;
+ * a second process asked `server/discover` first settles it.
  */
 async function probeStdio(
 	spec: McpStdioSpec,
@@ -933,9 +933,12 @@ async function probeStdio(
 	]);
 	if (!discovered) return { era: "legacy", discover: legacyDiscover(initialized.value) };
 	if ("error" in discovered) {
-		const refused =
-			discovered.error instanceof MCPTransportError && discovered.error.rpc?.code === MCPErrorCode.MethodNotFound;
-		if (refused) {
+		const era = eraOfDiscoverError(discovered.error);
+		if (era === "modern") return { era: "modern" };
+		// Any JSON-RPC refusal (not only -32601: Python SDK 2.x returns -32600
+		// when a connection is already pinned to the handshake era) warrants a
+		// fresh discover-first probe unless the error already named a legacy era.
+		if (era !== "legacy" && discovered.error instanceof MCPTransportError && discovered.error.rpc !== undefined) {
 			await upstream.close();
 			const result = await discoverFirst(spec, deps, signal, 2 * startupMs + PROBE_DISCOVER_GRACE_MS);
 			if (result) return { era: "modern", discover: result };

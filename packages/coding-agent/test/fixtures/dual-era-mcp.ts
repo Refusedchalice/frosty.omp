@@ -20,11 +20,14 @@ function reply(id: Id, result: unknown): void {
 	process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
 }
 
-function fail(id: Id, message: string): void {
-	process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message } })}\n`);
+function fail(id: Id, code: number, message: string): void {
+	process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } })}\n`);
 }
 
 if (import.meta.main) {
+	const errorCodeArg = Number(process.argv[2]);
+	const errorCode = Number.isInteger(errorCodeArg) ? errorCodeArg : -32601;
+	const legacyOnly = process.argv.includes("--legacy-only");
 	let era: "legacy" | "modern" | undefined;
 	const line = readline.createInterface({ input: process.stdin });
 	line.on("line", raw => {
@@ -44,7 +47,7 @@ if (import.meta.main) {
 			});
 			return;
 		}
-		if (era === "modern" && message.method === "server/discover") {
+		if (!legacyOnly && era === "modern" && message.method === "server/discover") {
 			reply(message.id, {
 				resultType: "complete",
 				supportedVersions: ["2026-07-28"],
@@ -53,6 +56,6 @@ if (import.meta.main) {
 			});
 			return;
 		}
-		fail(message.id, "Method not found");
+		fail(message.id, errorCode, errorCode === -32600 ? "Invalid request for pinned era" : "Method not found");
 	});
 }
