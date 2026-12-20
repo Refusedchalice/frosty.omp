@@ -21,6 +21,8 @@ export type SttState = "idle" | "recording" | "transcribing";
 /** How a capture reports progress and state to its host. */
 export interface SttCallbacks {
 	showWarning(msg: string): void;
+	/** Non-fatal advisory (model or device fallback) that leaves capture running; defaults to {@link showWarning} (#22974). */
+	showAdvisory?(msg: string): void;
 	showStatus(msg: string): void;
 	/** Withdraw a stale dictation status (e.g. "No speech detected."): this capture's text landed. */
 	clearStatus(): void;
@@ -49,6 +51,11 @@ type CaptureFactory = (
 	onAudio: (error: Error | null, samples: Float32Array) => void,
 	signal: AbortSignal,
 ) => Promise<CaptureHandle>;
+
+function showAdvisory(options: SttCallbacks, msg: string): void {
+	if (options.showAdvisory) options.showAdvisory(msg);
+	else options.showWarning(msg);
+}
 
 /** Closes a microphone that opened after its start was cancelled; the capture is already torn down. */
 function stopLateRecorder(recorder: CaptureHandle): void {
@@ -307,7 +314,8 @@ export class STTController {
 			return;
 		}
 		if (first?.replaces) {
-			options.showWarning(
+			showAdvisory(
+				options,
 				`Dictation model ${first.replaces} not found; using ${first.model.provider}/${first.model.id}`,
 			);
 		} else if (!first && this.#registry) {
@@ -316,7 +324,7 @@ export class STTController {
 			const qualified = role
 				? (resolveConfiguredModelPatterns(role, this.#settings) ?? [role]).find(pattern => pattern.includes("/"))
 				: undefined;
-			if (qualified) options.showWarning(`Dictation model ${qualified} not found; using the built-in local model`);
+			if (qualified) showAdvisory(options, `Dictation model ${qualified} not found; using the built-in local model`);
 		}
 		let model = first?.model;
 		if (model && isTranscriptionApi(model.api)) {
@@ -545,7 +553,8 @@ export class STTController {
 			onDeviceFallback: ({ device, fallbackDevice, error }) => {
 				if (this.#disposed || this.#deviceFallbackWarned) return;
 				this.#deviceFallbackWarned = true;
-				options.showWarning(
+				showAdvisory(
+					options,
 					`Dictation model could not load on ${device} (${error.split("\n")[0]}); running on ${fallbackDevice} instead, which may be slower.`,
 				);
 			},

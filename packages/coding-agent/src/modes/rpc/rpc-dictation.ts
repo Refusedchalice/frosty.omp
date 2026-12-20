@@ -102,6 +102,8 @@ export class RpcDictationBridge {
 			manualSubmit: true,
 			showStatus: () => {},
 			clearStatus: () => {},
+			// Non-fatal advisories (model or CPU fallback) leave capture running and must not fail dictation_stop (#22974).
+			showAdvisory: () => {},
 			showWarning: message => {
 				if (!capture.ended) capture.error = message;
 			},

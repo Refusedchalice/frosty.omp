@@ -393,6 +393,59 @@ describe("RpcDictationBridge", () => {
 		expect(frames).toEqual([state("cancel-discovery", "starting"), end("cancel-discovery", "")]);
 		discovery.resolve();
 	});
+
+	test("dictation_stop succeeds and keeps transcript after model-fallback and device-fallback advisories (#22974)", async () => {
+		const fallbackModel = getBundledModel("local", "fluid-speech-pro");
+		const settings = Settings.isolated({});
+		settings.setModelRole("dictation", "local/not-in-the-catalog");
+		const registry = {
+			getError: () => undefined,
+			getAvailable: () => [fallbackModel],
+			getAll: () => [fallbackModel],
+			resolver: vi.fn(() => vi.fn().mockResolvedValue("unused")),
+		};
+		vi.spyOn(downloader, "isSttModelCached").mockResolvedValue(true);
+		vi.spyOn(downloader, "downloadSttModel").mockResolvedValue();
+		let streamOpts: asr.SttStreamOptions | undefined;
+		vi.spyOn(asr.sttClient, "startStream").mockImplementation((_key, options) => {
+			streamOpts = options;
+			return {
+				pushAudio: () => {},
+				cancel: () => {},
+				stop: async () => "hello after warnings",
+			};
+		});
+		const session = { settings, modelRegistry: registry, sessionId: "session-1" } as unknown as AgentSession;
+		const controller = new STTController(async () => ({ stop: vi.fn() }), {
+			settings,
+			registry,
+			getSessionId: () => session.sessionId,
+		});
+		const { bridge, frames } = harness(controller, session);
+
+		await bridge.start("warn-ok");
+		streamOpts?.onDeviceFallback?.({ device: "cuda", fallbackDevice: "cpu", error: "CUDA init failed" });
+		expect(await bridge.stop()).toEqual({ text: "hello after warnings" });
+		expect(frames.at(-1)).toEqual(end("warn-ok", "hello after warnings"));
+
+		// A real flush failure still rejects dictation_stop and surfaces the error on dictation_end.
+		vi.spyOn(asr.sttClient, "startStream").mockReturnValue({
+			pushAudio: () => {},
+			cancel: () => {},
+			stop: async () => {
+				throw new Error("worker crashed");
+			},
+		});
+		const failingController = new STTController(async () => ({ stop: vi.fn() }), {
+			settings,
+			registry,
+			getSessionId: () => session.sessionId,
+		});
+		const failing = harness(failingController, session);
+		await failing.bridge.start("real-err");
+		await expect(failing.bridge.stop()).rejects.toThrow("worker crashed");
+		expect(failing.frames.at(-1)).toEqual(end("real-err", "", "worker crashed"));
+	});
 });
 
 type Frame = Record<string, unknown>;
