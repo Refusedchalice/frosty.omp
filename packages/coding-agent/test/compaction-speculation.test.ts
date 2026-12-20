@@ -806,6 +806,31 @@ describe("async speculative compaction", () => {
 		expect(compactSpy).toHaveBeenCalledTimes(2);
 	});
 
+	it("skips remote for the rest of the cycle after a transport-retried socket closure (#23377)", async () => {
+		useModel("anthropic", "claude-sonnet-4-6", ["remote", "soft"]);
+		const compactSpy = stubCompact();
+		compactSpy.mockRejectedValueOnce(
+			new compactionModule.NativeCompactionError(
+				new Error("The socket connection was closed unexpectedly before the response completed"),
+				true,
+			),
+		);
+
+		maintenance.maybeStartSpeculativeCompaction(SPECULATION_BAND_START, CONTEXT_WINDOW);
+		await maintenance.speculationCompletion();
+		expect(compactSpy).toHaveBeenCalledTimes(1);
+
+		// Remote already spent its transport retries, so the next pass moves to soft instead of looping remote.
+		maintenance.maybeStartSpeculativeCompaction(SPECULATION_BAND_START + 500, CONTEXT_WINDOW);
+		expect(maintenance.speculationState).toBe("running");
+		expect(defer(THRESHOLD + 1_000)).toBe(true);
+		await waitForState("armed");
+
+		await runThreshold(THRESHOLD + 1_000);
+		expect(lastCompaction()).toMatchObject({ method: "soft", summary: "summary 1" });
+		expect(compactSpy).toHaveBeenCalledTimes(2);
+	});
+
 	it.each([
 		[
 			"keeps speculating natively after a failure a retry can clear",

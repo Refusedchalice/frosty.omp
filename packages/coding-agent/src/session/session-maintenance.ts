@@ -2984,14 +2984,17 @@ export class SessionMaintenance {
 			// HTTP status classify by message text, so an unrecognised transient
 			// failure costs the same single early fallback.
 			// Native failures arrive wrapped in NativeCompactionError. Endpoint failures
-			// arrive unwrapped.
+			// arrive unwrapped. A native transport that already exhausted its own retry
+			// budget (e.g. Anthropic socket closure retries, #23377) skips remote for
+			// the rest of the cycle just like the blocking threshold loop (#21885).
 			if (
 				method === "remote" &&
 				model &&
 				!controller.signal.aborted &&
-				!AIError.retriable(
-					AIError.classify(error instanceof NativeCompactionError ? error.cause : error, model.api),
-				)
+				((error instanceof NativeCompactionError && error.transportRetried) ||
+					!AIError.retriable(
+						AIError.classify(error instanceof NativeCompactionError ? error.cause : error, model.api),
+					))
 			) {
 				this.#failedRemoteSpeculation = remoteKey;
 			}
