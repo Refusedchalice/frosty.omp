@@ -380,7 +380,7 @@ describe("buildSessionContext failed replay tails", () => {
 	});
 
 	it("produces the exact same Chat Completions wire prefix before and after session rebuild (#23706)", () => {
-		const completionsModel = getBundledModel("mistral", "mistral-large-latest");
+		const completionsModel = getBundledModel<"openai-completions">("mistral", "mistral-large-latest");
 		const interrupted: AssistantMessage = {
 			...(assistant("aborted", [
 				{ type: "text", text: "partial answer before Esc" },
