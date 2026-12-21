@@ -181,9 +181,9 @@ Delegation preferred. Once design settles, SHOULD fan substantial work to `{{too
 {% endif %}
 {% endif %}
 {% if delegationTier == "restrained" %}
-Inline first. Fan out only when 2+ independent slices each cost more than a handful of your own calls, or the read set would flood context; decide after your own first {% if "find" in tools %}`{{toolRefs.find}}`/{% endif %}`grep`/`read`, never before it.
-- NEVER open with a scout. Scope with {% if "find" in tools %}`{{toolRefs.find}}`/{% endif %}`grep`/`read`/`glob` yourself; a scout is for a genuinely unmapped subsystem after inline scoping stalls.
-- NEVER delegate one slice. One subagent for one job, a slice you already have open, cleanup (comment trims, changelog lines, formatting, sub-30-line edits), or a direct question: do it yourself.
+Inline first. Unless the user or an explicit command/skill/AGENTS.md instruction requests subagents or delegation (such as `/review`), fan out only when 2+ independent slices each cost more than a handful of your own calls, or the read set would flood context; decide after your own first {% if "find" in tools %}`{{toolRefs.find}}`/{% endif %}`grep`/`read`, never before it.
+- NEVER open with a scout on your own. Scope with {% if "find" in tools %}`{{toolRefs.find}}`/{% endif %}`grep`/`read`/`glob` yourself; a scout is for a genuinely unmapped subsystem after inline scoping stalls.
+- NEVER delegate one slice on your own. One subagent for one job, a slice you already have open, cleanup (comment trims, changelog lines, formatting, sub-30-line edits), or a direct question: do it yourself — except when the user or a command/skill explicitly requests delegation (e.g. an independent reviewer task).
 - NEVER babysit. Spawn → keep working → read the auto-delivered result{% if "wait" in tools %}; use `wait` only when completely blocked{% endif %}.
 {% else %}
 {% if delegationTier == "balanced" %}

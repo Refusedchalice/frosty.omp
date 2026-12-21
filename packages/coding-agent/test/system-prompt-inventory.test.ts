@@ -337,6 +337,16 @@ describe("system prompt tool inventory", () => {
 		expect(await rules("gated", true)).toEqual([0, 0, 0]);
 	});
 
+	it("carves out explicitly requested delegation (such as /review) under the restrained delegation tier (#23705)", async () => {
+		const { blocks } = await prompt({ toolNames: ["read", "task"], delegationBias: "restrained", eagerTasks: false });
+		const system = blocks[0];
+		expect(system).toContain("Inline first.");
+		expect(system).toContain("explicit command/skill/AGENTS.md instruction requests subagents or delegation");
+		expect(system).toContain("NEVER delegate one slice on your own.");
+		expect(system).toContain("except when the user or a command/skill explicitly requests delegation");
+		expect(system).not.toContain("NEVER delegate one slice. One subagent");
+	});
+
 	it("appends each advertised prelude's guidance as its own block, keeping preludes out of the inventory", async () => {
 		const tools = new Map(TOOLS);
 		tools.set("eval", {
