@@ -1113,6 +1113,46 @@ async function readRolloutSummaries(memoryRoot: string): Promise<string> {
 	return blocks.join("\n\n");
 }
 
+const PHASE2_RAW_MEMORIES_TOKEN_LIMIT = 20_000;
+const PHASE2_ROLLOUT_SUMMARIES_TOKEN_LIMIT = 12_000;
+const PHASE2_LEARNED_LESSONS_TOKEN_LIMIT = 4_000;
+
+/**
+ * Build the rendered phase-2 consolidation prompt input from `memoryRoot`.
+ *
+ * Includes sanitized `learned.md` as authoritative read-only user corrections
+ * and truncates `raw_memories.md` by whole entries newest-first so older raw
+ * memories are dropped cleanly instead of splitting mid-entry or keeping the
+ * oldest entries over newer ones (#23681).
+ */
+export async function buildConsolidationPromptInput(
+	memoryRoot: string,
+	limits?: {
+		rawMemoriesTokenLimit?: number;
+		rolloutSummariesTokenLimit?: number;
+		learnedLessonsTokenLimit?: number;
+	},
+): Promise<string> {
+	const rawMemories = await Bun.file(path.join(memoryRoot, "raw_memories.md")).text();
+	const rolloutSummaries = await readRolloutSummaries(memoryRoot);
+	const learnedLessons = await readLearnedLessons(memoryRoot);
+	const learnedLimit = limits?.learnedLessonsTokenLimit ?? PHASE2_LEARNED_LESSONS_TOKEN_LIMIT;
+	const learnedInput = learnedLessons
+		? truncateByApproxTokens(learnedLessons, learnedLimit).trim()
+		: "No learned lessons yet.";
+	return prompt.render(consolidationTemplate, {
+		learned_lessons: learnedInput,
+		raw_memories: truncateRawMemoriesByEntries(
+			rawMemories,
+			limits?.rawMemoriesTokenLimit ?? PHASE2_RAW_MEMORIES_TOKEN_LIMIT,
+		),
+		rollout_summaries: truncateByApproxTokens(
+			rolloutSummaries,
+			limits?.rolloutSummariesTokenLimit ?? PHASE2_ROLLOUT_SUMMARIES_TOKEN_LIMIT,
+		),
+	});
+}
+
 async function runConsolidationModel(options: {
 	memoryRoot: string;
 	model: Model;
@@ -1132,12 +1172,7 @@ async function runConsolidationModel(options: {
 	}>;
 }> {
 	const { memoryRoot } = options;
-	const rawMemories = await Bun.file(path.join(memoryRoot, "raw_memories.md")).text();
-	const rolloutSummaries = await readRolloutSummaries(memoryRoot);
-	const input = prompt.render(consolidationTemplate, {
-		raw_memories: truncateByApproxTokens(rawMemories, 20_000),
-		rollout_summaries: truncateByApproxTokens(rolloutSummaries, 12_000),
-	});
+	const input = await buildConsolidationPromptInput(memoryRoot);
 
 	const response = await completeMemoryPrompt(options, {
 		purpose: "memory:consolidate",
@@ -1498,6 +1533,83 @@ function truncateByApproxTokens(text: string, tokenLimit: number): string {
 	const head = Math.floor(maxChars * 0.6);
 	const tail = maxChars - head;
 	return `${text.slice(0, head)}\n\n...[truncated]...\n\n${text.slice(-tail)}`;
+}
+
+const RAW_MEMORY_ENTRY_START_RE = /(?:^|\n)(?=## [^\n]+\nupdated_at: \d+\n)/g;
+const GENERIC_H2_ENTRY_START_RE = /(?:^|\n)(?=## )/g;
+
+function splitRawMemoryDocument(rawMemories: string): { header: string; entries: string[] } {
+	let matches = Array.from(rawMemories.matchAll(RAW_MEMORY_ENTRY_START_RE));
+	if (matches.length === 0) {
+		matches = Array.from(rawMemories.matchAll(GENERIC_H2_ENTRY_START_RE));
+	}
+	if (matches.length === 0) {
+		return { header: "", entries: [rawMemories] };
+	}
+	const firstMatch = matches[0]!;
+	const firstStart = (firstMatch.index ?? 0) + firstMatch[0].length;
+	const header = rawMemories.slice(0, firstStart);
+	const entries: string[] = [];
+	for (let i = 0; i < matches.length; i++) {
+		const start = (matches[i]!.index ?? 0) + matches[i]![0].length;
+		const nextMatch = matches[i + 1];
+		const end = nextMatch ? (nextMatch.index ?? rawMemories.length) : rawMemories.length;
+		entries.push(rawMemories.slice(start, end).trimEnd());
+	}
+	return { header, entries };
+}
+
+/**
+ * Truncate `raw_memories.md` by whole entries, newest first, dropping the
+ * oldest entries once the approximate token budget (`tokenLimit * 4` chars) is
+ * reached (#23681). `raw_memories.md` is already ordered `source_updated_at DESC`.
+ *
+ * Unlike {@link truncateByApproxTokens}'s 60%/40% head+tail splice, this never
+ * cuts an entry in half and never drops middle-aged entries while keeping the
+ * oldest entry at the tail.
+ */
+export function truncateRawMemoriesByEntries(rawMemories: string, tokenLimit: number): string {
+	if (tokenLimit <= 0) return "";
+	const maxChars = tokenLimit * 4;
+	if (rawMemories.length <= maxChars) return rawMemories;
+
+	const { header, entries } = splitRawMemoryDocument(rawMemories);
+	if (entries.length === 0) return rawMemories.slice(0, maxChars);
+
+	const kept: string[] = [];
+	let bodyLength = header.length;
+	for (let index = 0; index < entries.length; index++) {
+		const entry = entries[index]!;
+		const separatorLen = kept.length > 0 ? 2 : 0; // "\n\n" between entries
+		const omittedAfterThis = entries.length - (index + 1);
+		const footer =
+			omittedAfterThis > 0
+				? `\n\n[${omittedAfterThis} older raw memory entr${omittedAfterThis === 1 ? "y" : "ies"} omitted to fit token budget]`
+				: "";
+		const candidateLen = bodyLength + separatorLen + entry.length + footer.length;
+		if (candidateLen <= maxChars) {
+			kept.push(entry);
+			bodyLength += separatorLen + entry.length;
+			continue;
+		}
+		if (kept.length === 0) {
+			// Even the single newest entry exceeds the budget: keep its head rather than returning empty.
+			const marker =
+				omittedAfterThis > 0
+					? `\n\n...[truncated; ${omittedAfterThis} older raw memory entr${omittedAfterThis === 1 ? "y" : "ies"} omitted]`
+					: "\n\n...[truncated]...";
+			const available = Math.max(0, maxChars - header.length - marker.length);
+			return `${header}${entry.slice(0, available)}${marker}`;
+		}
+		break;
+	}
+
+	const omitted = entries.length - kept.length;
+	const footer =
+		omitted > 0
+			? `\n\n[${omitted} older raw memory entr${omitted === 1 ? "y" : "ies"} omitted to fit token budget]`
+			: "";
+	return `${header}${kept.join("\n\n")}${footer}`;
 }
 
 function computeModelTokenBudget(model: Model, config: MemoryRuntimeConfig): number {

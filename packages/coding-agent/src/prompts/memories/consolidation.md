@@ -1,6 +1,8 @@
 Memory consolidation agent.
 Memory root: memory://root
-Input corpus (raw memories):
+Authoritative user-confirmed learned lessons (read-only from learned.md; contradicting raw memories or summaries are stale):
+{{learned_lessons}}
+Input corpus (raw memories, ordered newest first):
 {{raw_memories}}
 Input corpus (rollout summaries):
 {{rollout_summaries}}
@@ -27,4 +29,5 @@ Requirements:
 - scripts/templates/examples: optional. Each entry MUST write to skills/<name>/<bucket>/<path>.
 - Only include files worth keeping long-term. Omit stale assets so they are pruned.
 - Preserve useful prior themes. Remove stale or contradictory guidance.
+- Treat learned lessons above as authoritative user corrections: drop any raw memory or rollout guidance that contradicts a learned lesson instead of reviving it in memory_md, memory_summary, or skills.
 - Treat memory as advisory: current repository state wins.
