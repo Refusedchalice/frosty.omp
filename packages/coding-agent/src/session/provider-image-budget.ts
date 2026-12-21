@@ -116,7 +116,7 @@ function countActiveImages(context: Context, metadataWire: boolean, dropped?: Re
 		const message = context.messages[msgIndex];
 		if (message.role === "assistant") continue;
 		if (sentScreenshotBytes(message, metadataWire) !== undefined) {
-			if (!hasDropped || !dropped.has(computerSlotKey(msgIndex, message as ToolResultMessage))) count++;
+			if (!dropped || !dropped.has(computerSlotKey(msgIndex, message as ToolResultMessage))) count++;
 			continue;
 		}
 		if (!Array.isArray(message.content)) continue;
@@ -124,7 +124,7 @@ function countActiveImages(context: Context, metadataWire: boolean, dropped?: Re
 		const seen = prefix ? new Map<string, number>() : undefined;
 		for (const part of message.content) {
 			if (part.type !== "image") continue;
-			if (prefix && seen && dropped.has(nextContentImageSlotKey(prefix, part, seen))) continue;
+			if (dropped && prefix && seen && dropped.has(nextContentImageSlotKey(prefix, part, seen))) continue;
 			count++;
 		}
 	}
@@ -186,7 +186,7 @@ function activeMessageImageBytes(
 	let bytes = 0;
 	for (const part of message.content) {
 		if (part.type !== "image") continue;
-		if (prefix && seen && dropped.has(nextContentImageSlotKey(prefix, part, seen))) continue;
+		if (dropped && prefix && seen && dropped.has(nextContentImageSlotKey(prefix, part, seen))) continue;
 		bytes += inlineImageBytes(part, model);
 	}
 	return bytes;
