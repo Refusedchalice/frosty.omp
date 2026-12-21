@@ -1,6 +1,5 @@
 import type {
 	Context,
-	DeveloperMessage,
 	ImageContent,
 	Message,
 	Model,
@@ -9,7 +8,6 @@ import type {
 	ToolResultMessage,
 	ToolResultProviderMetadata,
 	UserContentBlock,
-	UserMessage,
 } from "@oh-my-pi/pi-ai";
 import { reachesBudgetedHost } from "@oh-my-pi/pi-ai";
 import { formatProviderImageOmission, PROVIDER_IMAGE_OMISSION_TEXT } from "@oh-my-pi/pi-ai/images/shared";
@@ -40,6 +38,60 @@ function omittedImages(count: number): TextContent {
 const REQUEST_ENVELOPE_BYTES = 64_000;
 
 /**
+ * Per-`(model, epoch)` record of image slots already evicted from a
+ * conversation's outbound context. Keeping evictions monotonic within a
+ * sent-form epoch ensures earlier turns never regain evicted images on later
+ * turns, retries, or budget shifts, while a new epoch (compaction or sanctioned
+ * prefix rewrite) starts with a clean slate (#23673).
+ */
+export class ImageEvictionMemory {
+	readonly #byModel = new Map<string, { epoch: number; slots: Set<string> }>();
+
+	/** Returns the mutable eviction set for `model` at sent-form `epoch`. */
+	for(model: Pick<Model, "provider" | "api" | "id">, epoch: number): Set<string> {
+		const key = `${model.provider}\0${model.api}\0${model.id}`;
+		const existing = this.#byModel.get(key);
+		if (existing && existing.epoch === epoch) return existing.slots;
+		const slots = new Set<string>();
+		this.#byModel.set(key, { epoch, slots });
+		return slots;
+	}
+
+	/** Drops all remembered evictions across every model. */
+	clear(): void {
+		this.#byModel.clear();
+	}
+}
+
+function imageBlockFingerprint(part: ImageContent): string {
+	if (part.data.length > 0) {
+		return `d:${part.mimeType}:${part.data.length}:${String(Bun.hash(part.data))}`;
+	}
+	if (part.providerFile) {
+		const ref = part.providerFile.id ?? part.providerFile.uri ?? "";
+		return `f:${part.providerFile.provider}:${ref}`;
+	}
+	if (part.url) return `u:${part.url}`;
+	return `e:${part.mimeType}`;
+}
+
+function messageSlotPrefix(messageIndex: number, message: Message): string {
+	if (message.role === "toolResult") return `content:${messageIndex}:toolResult:${message.toolCallId}`;
+	return `content:${messageIndex}:${message.role}:${message.timestamp}`;
+}
+
+function nextContentImageSlotKey(prefix: string, part: ImageContent, seen: Map<string, number>): string {
+	const fingerprint = imageBlockFingerprint(part);
+	const ordinal = seen.get(fingerprint) ?? 0;
+	seen.set(fingerprint, ordinal + 1);
+	return `${prefix}:${fingerprint}#${ordinal}`;
+}
+
+function computerSlotKey(messageIndex: number, message: ToolResultMessage): string {
+	return `computer:${messageIndex}:${message.toolCallId}`;
+}
+
+/**
  * Images the clamp below is actually able to remove, and therefore the only
  * ones worth charging against the provider budget.
  *
@@ -54,18 +106,26 @@ const REQUEST_ENVELOPE_BYTES = 64_000;
  *
  * A computer result on a route that sends its metadata screenshot counts as
  * that one image, whatever its content holds ({@link sentScreenshotBytes}).
+ * Already-evicted slots in `dropped` are excluded so callers only budget
+ * active (surviving) images.
  */
-function countImages(context: Context, metadataWire: boolean): number {
+function countActiveImages(context: Context, metadataWire: boolean, dropped?: ReadonlySet<string>): number {
+	const hasDropped = dropped !== undefined && dropped.size > 0;
 	let count = 0;
-	for (const message of context.messages) {
+	for (let msgIndex = 0; msgIndex < context.messages.length; msgIndex++) {
+		const message = context.messages[msgIndex];
 		if (message.role === "assistant") continue;
 		if (sentScreenshotBytes(message, metadataWire) !== undefined) {
-			count++;
+			if (!hasDropped || !dropped.has(computerSlotKey(msgIndex, message as ToolResultMessage))) count++;
 			continue;
 		}
 		if (!Array.isArray(message.content)) continue;
+		const prefix = hasDropped ? messageSlotPrefix(msgIndex, message) : undefined;
+		const seen = prefix ? new Map<string, number>() : undefined;
 		for (const part of message.content) {
-			if (part.type === "image") count++;
+			if (part.type !== "image") continue;
+			if (prefix && seen && dropped.has(nextContentImageSlotKey(prefix, part, seen))) continue;
+			count++;
 		}
 	}
 	return count;
@@ -107,47 +167,137 @@ function sentScreenshotBytes(message: Message, metadataWire: boolean): number | 
 	return imageUrl?.slice(0, 5).toLowerCase() === "data:" ? imageUrl.length : 0;
 }
 
-/** Inline image bytes a user, developer or tool-result message puts on the wire. */
-function sentImageBytes(message: Message, model: Model, metadataWire: boolean): number {
+/** Active (non-dropped) inline image bytes a user, developer or tool-result message puts on the wire. */
+function activeMessageImageBytes(
+	message: Message,
+	msgIndex: number,
+	model: Model,
+	metadataWire: boolean,
+	dropped?: ReadonlySet<string>,
+): number {
+	const hasDropped = dropped !== undefined && dropped.size > 0;
 	const screenshot = sentScreenshotBytes(message, metadataWire);
-	if (screenshot !== undefined) return screenshot;
+	if (screenshot !== undefined) {
+		return hasDropped && dropped.has(computerSlotKey(msgIndex, message as ToolResultMessage)) ? 0 : screenshot;
+	}
 	if (!Array.isArray(message.content)) return 0;
+	const prefix = hasDropped ? messageSlotPrefix(msgIndex, message) : undefined;
+	const seen = prefix ? new Map<string, number>() : undefined;
 	let bytes = 0;
 	for (const part of message.content) {
-		if (part.type === "image") bytes += inlineImageBytes(part, model);
+		if (part.type !== "image") continue;
+		if (prefix && seen && dropped.has(nextContentImageSlotKey(prefix, part, seen))) continue;
+		bytes += inlineImageBytes(part, model);
 	}
 	return bytes;
 }
 
-interface ImageBudgetState {
+/**
+ * Most characters of an evicted computer result's text a metadata-screenshot route sends: without its screenshot the
+ * Responses wire folds the result into a note truncated to this length (`appendResponsesToolResultMessages`,
+ * `repairOrphanResponsesToolOutputs` in openai-shared.ts).
+ */
+const COMPUTER_FALLBACK_TEXT_CHARS = 16_000;
+
+function computerFallbackContent(message: ToolResultMessage): TextContent[] {
+	const text = message.content.filter(part => part.type === "text");
+	// The note leads: the route sends this text truncated from the end.
+	return text.length > 0 ? [omittedImages(1), ...text] : [IMAGE_OMISSION];
+}
+
+function computerFallbackTextBytes(message: ToolResultMessage): number {
+	const sent = computerFallbackContent(message)
+		.map(part => part.text)
+		.join("\n")
+		.slice(0, COMPUTER_FALLBACK_TEXT_CHARS);
+	// The note's prefix, call id and truncation marker.
+	return Buffer.byteLength(JSON.stringify(sent)) + 256;
+}
+
+interface ImageDropPlan {
 	remainingDrops: number;
 	inlineBytes: number;
 	byteBudget: number;
 	model: Model;
 	/** {@link sendsComputerScreenshotMetadata} for `model`. */
 	metadataWire: boolean;
+	/** Combined set of remembered + newly selected slots to omit before rendering once. */
+	dropped: Set<string>;
+	/** Optional persistent memory set to update with newly selected evictions. */
+	evicted?: Set<string>;
 	/** Messages whose images the byte clamp must not evict. */
 	kept?: ReadonlySet<Message>;
-	/** Where set, accrues the text bytes evicted computer screenshots send instead ({@link clampToolResultMessage}). */
+	/** Where set, accrues the text bytes newly evicted computer screenshots send instead. */
 	fallbackTextBytes?: number;
 }
 
-function needsImageDrop(state: ImageBudgetState): boolean {
-	return state.remainingDrops > 0 || state.inlineBytes > state.byteBudget;
+function needsImageDrop(plan: ImageDropPlan): boolean {
+	return plan.remainingDrops > 0 || plan.inlineBytes > plan.byteBudget;
 }
 
-function clampContent(content: readonly UserContentBlock[], state: ImageBudgetState): UserContentBlock[] | undefined {
+/**
+ * Decides which original image slots to drop (on top of any already in `plan.dropped`)
+ * without mutating messages or rendering omission text yet. Rendering happens once over
+ * the original messages via {@link renderClampedContext}, so multi-batch evictions emit a
+ * single combined omission notice instead of appending duplicate notices that rewrite the
+ * prompt prefix on the next turn or retry (#23673).
+ */
+function planImageDrops(context: Context, plan: ImageDropPlan): void {
+	for (let msgIndex = 0; msgIndex < context.messages.length; msgIndex++) {
+		if (!needsImageDrop(plan)) break;
+		const message = context.messages[msgIndex];
+		if (message.role === "assistant" || plan.kept?.has(message)) continue;
+		if (message.role === "toolResult") {
+			const screenshot = sentScreenshotBytes(message, plan.metadataWire);
+			if (screenshot !== undefined) {
+				const key = computerSlotKey(msgIndex, message);
+				if (plan.dropped.has(key)) continue;
+				const bytes = plan.byteBudget === Number.POSITIVE_INFINITY ? 0 : screenshot;
+				if (plan.remainingDrops <= 0 && !(plan.inlineBytes > plan.byteBudget && bytes > 0)) continue;
+				if (plan.remainingDrops > 0) plan.remainingDrops--;
+				plan.inlineBytes -= bytes;
+				plan.dropped.add(key);
+				plan.evicted?.add(key);
+				if (plan.fallbackTextBytes !== undefined) {
+					plan.fallbackTextBytes += computerFallbackTextBytes(message);
+				}
+				continue;
+			}
+		}
+		if (!Array.isArray(message.content)) continue;
+		const prefix = messageSlotPrefix(msgIndex, message);
+		const seen = new Map<string, number>();
+		for (const part of message.content) {
+			if (part.type !== "image") continue;
+			const key = nextContentImageSlotKey(prefix, part, seen);
+			if (plan.dropped.has(key)) continue;
+			if (!needsImageDrop(plan)) break;
+			const bytes = plan.byteBudget === Number.POSITIVE_INFINITY ? 0 : inlineImageBytes(part, plan.model);
+			if (plan.remainingDrops > 0 || (plan.inlineBytes > plan.byteBudget && bytes > 0)) {
+				if (plan.remainingDrops > 0) plan.remainingDrops--;
+				plan.inlineBytes -= bytes;
+				plan.dropped.add(key);
+				plan.evicted?.add(key);
+			}
+		}
+	}
+}
+
+function renderClampedContent(
+	content: readonly UserContentBlock[],
+	prefix: string,
+	dropped: ReadonlySet<string>,
+): UserContentBlock[] | undefined {
 	let clamped: UserContentBlock[] | undefined;
-	let dropped = 0;
+	let droppedCount = 0;
+	const seen = new Map<string, number>();
 	for (let index = 0; index < content.length; index++) {
 		const part = content[index];
-		if (part.type === "image" && needsImageDrop(state)) {
-			const bytes = state.byteBudget === Number.POSITIVE_INFINITY ? 0 : inlineImageBytes(part, state.model);
-			if (state.remainingDrops > 0 || (state.inlineBytes > state.byteBudget && bytes > 0)) {
+		if (part.type === "image") {
+			const key = nextContentImageSlotKey(prefix, part, seen);
+			if (dropped.has(key)) {
 				clamped ??= content.slice(0, index);
-				if (state.remainingDrops > 0) state.remainingDrops--;
-				state.inlineBytes -= bytes;
-				dropped++;
+				droppedCount++;
 				continue;
 			}
 		}
@@ -158,77 +308,44 @@ function clampContent(content: readonly UserContentBlock[], state: ImageBudgetSt
 	// zero-block messages, silently losing the turn (e.g. an oversized pasted image).
 	if (clamped.length === 0) return [IMAGE_OMISSION];
 	// Kept text must not read as the whole result: say images were there.
-	clamped.push(omittedImages(dropped));
+	clamped.push(omittedImages(droppedCount));
 	return clamped;
 }
 
-function clampUserMessage(message: UserMessage, state: ImageBudgetState): UserMessage {
-	if (!Array.isArray(message.content) || !needsImageDrop(state)) return message;
-	const content = clampContent(message.content, state);
-	return content ? { ...message, content, providerPayload: undefined } : message;
-}
-
-function clampDeveloperMessage(message: DeveloperMessage, state: ImageBudgetState): DeveloperMessage {
-	if (!Array.isArray(message.content) || !needsImageDrop(state)) return message;
-	const content = clampContent(message.content, state);
-	return content ? { ...message, content, providerPayload: undefined } : message;
-}
-
 /**
- * Most characters of an evicted computer result's text a metadata-screenshot route sends: without its screenshot the
- * Responses wire folds the result into a note truncated to this length (`appendResponsesToolResultMessages`,
- * `repairOrphanResponsesToolOutputs` in openai-shared.ts).
+ * Renders every omitted image slot from the original unclamped `context` in a
+ * single pass, returning `context` by identity when nothing changed.
  */
-const COMPUTER_FALLBACK_TEXT_CHARS = 16_000;
-
-/**
- * Where the route sends a computer result's metadata screenshot, the result is that one image, never its content:
- * evicting it drops the metadata (and the unsent content images), and the result goes out as its remaining text led by
- * the omission note, as for an unreadable screenshot in {@link dropUnreadableContextImages}; the bytes of that newly
- * sent text accrue to `state.fallbackTextBytes`. Elsewhere the content is what is sent and clamped, and the unsent
- * metadata stays.
- */
-function clampToolResultMessage(message: ToolResultMessage, state: ImageBudgetState): ToolResultMessage {
-	if (!needsImageDrop(state)) return message;
-	const screenshot = sentScreenshotBytes(message, state.metadataWire);
-	if (screenshot === undefined) {
-		const content = clampContent(message.content, state);
-		return content ? { ...message, content } : message;
-	}
-	const bytes = state.byteBudget === Number.POSITIVE_INFINITY ? 0 : screenshot;
-	if (state.remainingDrops <= 0 && !(state.inlineBytes > state.byteBudget && bytes > 0)) return message;
-	if (state.remainingDrops > 0) state.remainingDrops--;
-	state.inlineBytes -= bytes;
-	const text = message.content.filter(part => part.type === "text");
-	// The note leads: the route sends this text truncated from the end.
-	const content = text.length > 0 ? [omittedImages(1), ...text] : [IMAGE_OMISSION];
-	if (state.fallbackTextBytes !== undefined) {
-		const sent = content
-			.map(part => part.text)
-			.join("\n")
-			.slice(0, COMPUTER_FALLBACK_TEXT_CHARS);
-		// The note's prefix, call id and truncation marker.
-		state.fallbackTextBytes += Buffer.byteLength(JSON.stringify(sent)) + 256;
-	}
-	return { ...message, content, providerMetadata: undefined };
-}
-
-function clampImages(context: Context, state: ImageBudgetState): Context {
-	const messages = context.messages.map(message => {
-		if (state.kept?.has(message)) return message;
-		switch (message.role) {
-			case "user":
-				return clampUserMessage(message, state);
-			case "developer":
-				return clampDeveloperMessage(message, state);
-			case "toolResult":
-				return clampToolResultMessage(message, state);
-			case "assistant":
-				return message;
+function renderClampedContext(context: Context, metadataWire: boolean, dropped: ReadonlySet<string>): Context {
+	if (dropped.size === 0) return context;
+	let messages: Message[] | undefined;
+	for (let msgIndex = 0; msgIndex < context.messages.length; msgIndex++) {
+		const message = context.messages[msgIndex];
+		if (message.role === "assistant") continue;
+		let rewritten: Message | undefined;
+		if (message.role === "toolResult") {
+			const screenshot = sentScreenshotBytes(message, metadataWire);
+			if (screenshot !== undefined) {
+				if (dropped.has(computerSlotKey(msgIndex, message))) {
+					rewritten = {
+						...message,
+						content: computerFallbackContent(message),
+						providerMetadata: undefined,
+					};
+				}
+			} else {
+				const content = renderClampedContent(message.content, messageSlotPrefix(msgIndex, message), dropped);
+				if (content) rewritten = { ...message, content };
+			}
+		} else if (Array.isArray(message.content)) {
+			const content = renderClampedContent(message.content, messageSlotPrefix(msgIndex, message), dropped);
+			if (content) rewritten = { ...message, content, providerPayload: undefined };
 		}
-		return message;
-	});
-	return { ...context, messages };
+		if (!rewritten) continue;
+		messages ??= context.messages.slice();
+		messages[msgIndex] = rewritten;
+	}
+	return messages ? { ...context, messages } : context;
 }
 
 /** Default {@link steppedExcess} step: a quarter of the budget (`images.evictionStep`). */
@@ -257,20 +374,27 @@ export function clampProviderContextImages(
 	context: Context,
 	model: Model,
 	evictionStepPercent = DEFAULT_EVICTION_STEP_PERCENT,
+	evicted?: Set<string>,
 ): Context {
 	if (!model.input.includes("image")) return context;
 	const metadataWire = sendsComputerScreenshotMetadata(model);
-	const totalImages = countImages(context, metadataWire);
+	const dropped = new Set<string>(evicted);
+	const activeImages = countActiveImages(context, metadataWire, dropped);
 	const budget = providerImageBudget(model);
-	if (totalImages <= budget) return context;
-	const remainingDrops = Math.min(totalImages, steppedExcess(totalImages - budget, budget, evictionStepPercent));
-	return clampImages(context, {
+	if (activeImages <= budget) {
+		return renderClampedContext(context, metadataWire, dropped);
+	}
+	const remainingDrops = Math.min(activeImages, steppedExcess(activeImages - budget, budget, evictionStepPercent));
+	planImageDrops(context, {
 		remainingDrops,
 		inlineBytes: 0,
 		byteBudget: Number.POSITIVE_INFINITY,
 		model,
 		metadataWire,
+		dropped,
+		evicted,
 	});
+	return renderClampedContext(context, metadataWire, dropped);
 }
 
 /**
@@ -284,6 +408,7 @@ function newestImageMessages(
 	model: Model,
 	metadataWire: boolean,
 	imageRoom: number | undefined,
+	dropped?: ReadonlySet<string>,
 ): Set<Message> {
 	const kept = new Set<Message>();
 	if (imageRoom === undefined || imageRoom <= 0) return kept;
@@ -295,7 +420,7 @@ function newestImageMessages(
 		if (!Array.isArray(message.content)) continue;
 		const isUser = !user && message.role === "user" && message.historyRewriteAt === undefined;
 		if (!isUser && (toolResult || message.role !== "toolResult")) continue;
-		const messageBytes = sentImageBytes(message, model, metadataWire);
+		const messageBytes = activeMessageImageBytes(message, index, model, metadataWire, dropped);
 		if (isUser) user = message;
 		else if (messageBytes > 0) toolResult = message;
 		else continue;
@@ -394,49 +519,80 @@ export function clampProviderContextImageBytes(
 	context: Context,
 	model: Model,
 	evictionStepPercent = DEFAULT_EVICTION_STEP_PERCENT,
+	evicted?: Set<string>,
 ): Context {
 	if (!model.input.includes("image")) return context;
 	const budgetedHost = reachesBudgetedHost(model);
 	const byteBudget = resolveInlineImageByteBudget(model, budgetedHost);
 	if (byteBudget === undefined) return context;
 	const metadataWire = sendsComputerScreenshotMetadata(model);
+	const dropped = new Set<string>(evicted);
 	let inlineBytes = 0;
-	// Assistant images are model outputs no serializer replays (see countImages): never charged.
-	for (const message of context.messages) {
-		if (message.role !== "assistant") inlineBytes += sentImageBytes(message, model, metadataWire);
+	let rememberedFallbackTextBytes = 0;
+	// Assistant images are model outputs no serializer replays (see countActiveImages): never charged.
+	for (let msgIndex = 0; msgIndex < context.messages.length; msgIndex++) {
+		const message = context.messages[msgIndex];
+		if (message.role === "assistant") continue;
+		if (
+			message.role === "toolResult" &&
+			sentScreenshotBytes(message, metadataWire) !== undefined &&
+			dropped.has(computerSlotKey(msgIndex, message))
+		) {
+			rememberedFallbackTextBytes += computerFallbackTextBytes(message);
+			continue;
+		}
+		inlineBytes += activeMessageImageBytes(message, msgIndex, model, metadataWire, dropped);
 	}
-	if (inlineBytes === 0) return context;
+	if (inlineBytes === 0) {
+		return renderClampedContext(context, metadataWire, dropped);
+	}
 	const bodyLimit = resolveRequestBodyByteLimit(model, budgetedHost);
 	if (bodyLimit === undefined) {
-		if (inlineBytes <= byteBudget) return context;
-		const target = Math.max(
-			0,
-			inlineBytes - steppedExcess(inlineBytes - byteBudget, byteBudget, evictionStepPercent),
-		);
-		return clampImages(context, { remainingDrops: 0, inlineBytes, byteBudget: target, model, metadataWire });
+		if (inlineBytes > byteBudget) {
+			const target = Math.max(
+				0,
+				inlineBytes - steppedExcess(inlineBytes - byteBudget, byteBudget, evictionStepPercent),
+			);
+			planImageDrops(context, {
+				remainingDrops: 0,
+				inlineBytes,
+				byteBudget: target,
+				model,
+				metadataWire,
+				dropped,
+				evicted,
+			});
+		}
+		return renderClampedContext(context, metadataWire, dropped);
 	}
 	// Only what the other bytes leave of the body limit may hold images, whatever the image budget allows.
-	let imageRoom = bodyLimit - REQUEST_ENVELOPE_BYTES - otherRequestBytes(context, model, metadataWire);
-	let clamped = context;
+	let imageRoom =
+		bodyLimit -
+		REQUEST_ENVELOPE_BYTES -
+		otherRequestBytes(context, model, metadataWire) -
+		rememberedFallbackTextBytes;
 	for (;;) {
 		const budget = Math.min(byteBudget, imageRoom);
-		if (inlineBytes <= budget) return clamped;
-		const kept = newestImageMessages(clamped, model, metadataWire, imageRoom);
-		const state: ImageBudgetState = {
+		if (inlineBytes <= budget) break;
+		const kept = newestImageMessages(context, model, metadataWire, imageRoom, dropped);
+		const plan: ImageDropPlan = {
 			remainingDrops: 0,
 			inlineBytes,
 			byteBudget: Math.max(0, inlineBytes - steppedExcess(inlineBytes - budget, budget, evictionStepPercent)),
 			model,
 			metadataWire,
+			dropped,
+			evicted,
 			kept,
 			fallbackTextBytes: 0,
 		};
-		clamped = clampImages(clamped, state);
+		planImageDrops(context, plan);
+		inlineBytes = plan.inlineBytes;
 		// Text that evicted computer screenshots send instead shrinks the room: evict again while it crowds the rest.
-		if (!state.fallbackTextBytes) return clamped;
-		imageRoom -= state.fallbackTextBytes;
-		inlineBytes = state.inlineBytes;
+		if (!plan.fallbackTextBytes) break;
+		imageRoom -= plan.fallbackTextBytes;
 	}
+	return renderClampedContext(context, metadataWire, dropped);
 }
 
 /**
