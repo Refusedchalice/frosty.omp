@@ -118,6 +118,8 @@ export interface DisplayFlags {
 	readonly renderSvg: Signal<boolean>;
 	/** `tui.renderEmbeds`. */
 	readonly renderEmbeds: Signal<boolean>;
+	/** `tui.reactions`. */
+	readonly reactions: Signal<boolean>;
 	/** Cell size when the terminal supports inline pictures. */
 	readonly figureCell: Signal<FigureCell | undefined>;
 	/** Rows a reply's figure may take (a share of the terminal's); undefined: as tall as it draws. */
@@ -507,9 +509,11 @@ export class TranscriptPresenter {
 				return this.#host.viewSession.extensionRunner?.getAssistantThinkingRenderers() ?? [];
 			},
 			...(options?.contentOffset !== undefined ? { contentOffset: options.contentOffset } : {}),
-			// A reply reacts only on the prompt right above it; a later one keeps its opening emoji.
+			// A reply reacts only on the prompt right above it while `tui.reactions` is enabled;
+			// otherwise it keeps its opening emoji in the reply body (#23708).
 			...(reaction
 				? {
+						reacts: display.reactions,
 						onReaction: (emoji: string | undefined) => {
 							reaction.emoji = emoji;
 							reaction.target.signal.set(emoji);

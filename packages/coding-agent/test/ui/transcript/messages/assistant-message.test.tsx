@@ -549,3 +549,33 @@ test("a leading assistant image keeps all its rows while encoding and after draw
 	expect(rows).toHaveLength(3);
 	expect(rows[2]).toMatch(/\x1b7\x1b\[2A\x1bP[\d;]*q/);
 });
+
+test("reactive reacts=false keeps opening emoji in the reply instead of moving it to a reaction badge (#23708)", () => {
+	const reacts = signal(false);
+	const reactions: Array<string | undefined> = [];
+	const message = assistant([{ type: "text", text: "🟦 🟥 🟨 🟩\n\nAll checks passed." }], 2);
+	const view = mountSixel(() => (
+		<AssistantMessageBlock
+			model={{
+				message,
+				finalized: true,
+				reacts,
+				onReaction: emoji => reactions.push(emoji),
+			}}
+		/>
+	));
+	const plain = () => stripEscapes(view.frame().rows.join("\n"));
+	expect(reactions.at(-1)).toBeUndefined();
+	expect(plain()).toContain("🟦 🟥 🟨 🟩");
+
+	// Turning tui.reactions back on lifts the opening emoji into the reaction callback.
+	reacts.set(true);
+	expect(reactions.at(-1)).toBe("🟦");
+	expect(plain()).not.toContain("🟦 🟥 🟨 🟩");
+	expect(plain()).toContain("🟥 🟨 🟩");
+
+	// Turning it off again restores the full first line and clears the badge.
+	reacts.set(false);
+	expect(reactions.at(-1)).toBeUndefined();
+	expect(plain()).toContain("🟦 🟥 🟨 🟩");
+});

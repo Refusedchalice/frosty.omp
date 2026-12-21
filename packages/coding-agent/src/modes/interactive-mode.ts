@@ -373,6 +373,7 @@ import {
 	cfgTuiShowLinkUrl,
 	cfgTuiRenderMermaid,
 	cfgTuiCodeFrame,
+	cfgTuiReactions,
 	cfgTuiRenderEmbeds,
 	cfgTuiRenderSvg,
 	cfgTuiResizeScrollback,
@@ -585,6 +586,7 @@ const cfgLiveUiSettings = combine({
 	"tui.codeFrame": cfgTuiCodeFrame,
 	"tui.renderSvg": cfgTuiRenderSvg,
 	"tui.renderEmbeds": cfgTuiRenderEmbeds,
+	"tui.reactions": cfgTuiReactions,
 	"extensionRenderers.assistantText": cfgExtensionAssistantTextRenderers,
 	"extensionRenderers.transcriptPresenters": cfgExtensionTranscriptPresenters,
 	"tui.autoGraph": cfgTuiAutoGraph,
@@ -846,6 +848,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		showImages: signal(true),
 		renderSvg: signal(true),
 		renderEmbeds: signal(true),
+		reactions: signal(true),
 		figureCell: signal<FigureCell | undefined>(undefined),
 		// Set with the terminal's rows (see `init`): a signal, so a resize that keeps the share redraws nothing.
 		figureRows: signal<number | undefined>(undefined),
@@ -3826,6 +3829,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		display.showImages.set(cfgTerminalShowImages.get(this.settings));
 		display.renderSvg.set(cfgTuiRenderSvg.get(this.settings));
 		display.renderEmbeds.set(cfgTuiRenderEmbeds.get(this.settings));
+		display.reactions.set(cfgTuiReactions.get(this.settings));
 		display.shellVisualization.set(cfgDisplayShellVisualization.get(this.settings));
 		display.mcpMarkdown.set(cfgMcpRenderMarkdownResults.get(this.settings));
 		display.readPreview.set(cfgReadToolResultPreview.get(this.settings));
@@ -3942,6 +3946,7 @@ export class InteractiveMode implements InteractiveModeContext {
 				"tui.codeFrame",
 				"tui.renderSvg",
 				"tui.renderEmbeds",
+				"tui.reactions",
 			)
 		) {
 			this.#syncTranscriptDisplaySettings();

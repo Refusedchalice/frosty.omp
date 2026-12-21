@@ -512,6 +512,7 @@ export function createInteractiveModeContext(overrides: ContextOverrides = {}): 
 				showImages: signal(cfgTerminalShowImages.get(contextSettings)),
 				renderSvg: signal(false),
 				renderEmbeds: signal(false),
+				reactions: signal(true),
 				figureCell: signal<FigureCell | undefined>(undefined),
 				figureRows: signal<number | undefined>(undefined),
 				tableCharts: signal(true),
