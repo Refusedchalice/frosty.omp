@@ -114,7 +114,7 @@ import {
 } from "./path-utils";
 import { type LineRange } from "./line-ranges";
 import { splitPathAndSel } from "./details/read";
-import { resolveArchiveReadPath } from "./read-archive-path";
+import { resolveArchiveReadPath, type ResolvedArchiveReadPath, resolveLocatedArchiveUrl } from "./read-archive-path";
 import {
 	appendReadBoundsNotice,
 	appendReadNotice,
@@ -924,6 +924,8 @@ interface LocatedRead {
 	sel?: string;
 	spec: SchemeSpec;
 	jsonSelector?: JsonSelector;
+	/** Pre-resolved archive container + member when the URL carried a `:member` selector (#23671). */
+	archive?: ResolvedArchiveReadPath;
 }
 
 const JSON_SELECTOR_QUERY_KEYS = new Set(["q", "query", "raw", "compact", "offset", "limit"]);
@@ -2601,10 +2603,25 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 					}
 				}
 			}
-			const target = await internalRouter.target(normalizedPath, sessionResolveContext(this.session, { signal }));
+			const resolveContext = sessionResolveContext(this.session, { signal });
+			const target = await internalRouter.target(normalizedPath, resolveContext);
 			if (target) {
 				const url = target.url.rawHref ?? target.url.href;
-				if (target.kind === "resource") {
+				let locatedArchive: ResolvedArchiveReadPath | null = null;
+				if (target.kind === "resource" && target.spec.backing === "file") {
+					locatedArchive = await resolveLocatedArchiveUrl(url, candidate =>
+						internalRouter.locate(candidate, resolveContext),
+					);
+				}
+				if (locatedArchive) {
+					located = {
+						url,
+						path: locatedArchive.absolutePath,
+						sel: target.sel,
+						spec: target.spec,
+						archive: locatedArchive,
+					};
+				} else if (target.kind === "resource") {
 					try {
 						return await this.#handleInternalUrl(
 							{ url, spec: target.spec, sel: selectorFreeRaw ? "raw" : target.sel },
@@ -2723,7 +2740,14 @@ export class ReadTool implements AgentTool<typeof readSchema, ReadToolDetails>, 
 		let pdfImageRead: PdfImageReadTarget | null = null;
 
 		if (!rawPathIsLiteral) {
-			const archivePath = await resolveArchiveReadPath(this.session, readPath, suffixCache, signal);
+			let archivePath =
+				located?.archive ?? (await resolveArchiveReadPath(this.session, readPath, suffixCache, signal));
+			// When a protocol handler already located a literal backing file (for example
+			// a file literally named `plain.zip:open.txt` under `local://`), never split a
+			// `:member` suffix out of that literal path — only open the archive itself.
+			if (located && !located.archive && archivePath?.archiveSubPath) {
+				archivePath = null;
+			}
 			if (archivePath?.suffixResolution) {
 				markRawSuffixResolution(archivePath.suffixResolution, isRawSelector(parseSel(literalSplit.sel)));
 			}

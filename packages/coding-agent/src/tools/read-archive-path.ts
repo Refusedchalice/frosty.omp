@@ -97,3 +97,43 @@ export async function resolveArchiveReadPath(
 	}
 	return resolveZipDocumentMember(session, readPath);
 }
+
+/**
+ * Resolve a file-backed internal URL carrying an archive member selector
+ * (e.g. `local://plain.zip:open.txt` or `local://report.docx:word/document.xml`)
+ * by locating the container prefix through the protocol handler so containment
+ * and realpath checks remain enforced (#23671).
+ */
+export async function resolveLocatedArchiveUrl(
+	url: string,
+	locate: (candidateUrl: string) => Promise<string | null>,
+): Promise<ResolvedArchiveReadPath | null> {
+	for (const { archivePath, subPath } of parseArchivePathCandidates(url)) {
+		if (archivePath === url || subPath.length === 0) continue;
+		const absolutePath = await locate(archivePath);
+		if (!absolutePath) continue;
+		try {
+			if (await isClaimedArchive(archivePath, absolutePath)) {
+				return { absolutePath, archiveSubPath: subPath };
+			}
+		} catch (error) {
+			if (!isNotFoundError(error)) throw error;
+		}
+	}
+	const normalized = url.replace(/\\/g, "/");
+	for (const match of normalized.matchAll(ZIP_DOCUMENT_MEMBER_RE)) {
+		const end = (match.index ?? 0) + match[0].length;
+		const archiveUrl = url.slice(0, end);
+		const subPath = normalized.slice(end + 1);
+		if (subPath.length === 0 || parseSel(subPath).kind !== "none") continue;
+		const absolutePath = await locate(archiveUrl);
+		if (!absolutePath) continue;
+		const stat = await Bun.file(absolutePath)
+			.stat()
+			.catch(() => null);
+		if (stat?.isFile() && (await hasMagic(absolutePath, "zip", 4))) {
+			return { absolutePath, archiveSubPath: subPath, format: "zip" };
+		}
+	}
+	return null;
+}
