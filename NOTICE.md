@@ -1,6 +1,6 @@
 # NOTICE — Attribution & Credit
 
-**frosty.omp** (`v0.14.0`) is a personal MIT-licensed fork of **oh-my-pi** (`omp`), maintained
+**frosty.omp** (`v0.15.0`) is a personal MIT-licensed fork of **oh-my-pi** (`omp`), maintained
 for personal customization and feature development.
 
 ## Upstream Project
