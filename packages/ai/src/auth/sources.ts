@@ -131,38 +131,61 @@ interface LentBlock {
  */
 export class CredentialSources {
 	readonly #lenders = new Map<string, Lender>();
+	readonly #parked = new Map<string, Lender>();
 	readonly #rows = new Map<number, LentRow>();
 	readonly #blocks = new Map<number, Map<string, LentBlock>>();
 	readonly #listeners = new Set<() => void>();
 	#closed = false;
 
-	/** Lend `source`'s logins to `provider`, replacing its previous source. */
+	/** Lend `source`'s logins to `provider`, replacing its previous source without emptying the pool mid-rebind (#23698). */
 	set(provider: string, source: CredentialSource): void {
 		if (this.#closed) return;
-		const dropped = this.#drop(provider);
+		const previous = this.#parked.get(provider) ?? this.#lenders.get(provider);
+		this.#parked.delete(provider);
+		if (previous) {
+			clearInterval(previous.timer);
+			previous.abort.abort();
+		}
 		const lender: Lender = {
 			provider,
 			source,
 			abort: new AbortController(),
-			rows: new Map(),
+			rows: previous?.rows ?? new Map(),
 			timer: undefined,
 			listing: undefined,
 		};
 		this.#lenders.set(provider, lender);
 		lender.timer = setInterval(() => void this.#list(lender), source.pollMs ?? DEFAULT_POLL_MS);
 		lender.timer.unref();
-		if (dropped) this.#emit();
 		void this.#list(lender);
 	}
 
-	/** Withdraw `provider`'s source and the logins it lent. */
+	/**
+	 * Withdraw `provider`'s source and the logins it lent. Parks the lender for
+	 * one microtask so a synchronous remove-then-set re-registration (such as
+	 * subagent session setup on a shared ModelRegistry) adopts the existing rows
+	 * instead of emptying the pool while the new listing is in flight (#23698).
+	 */
 	remove(provider: string): void {
-		if (this.#drop(provider)) this.#emit();
+		const lender = this.#lenders.get(provider);
+		if (!lender || this.#parked.get(provider) === lender) return;
+		clearInterval(lender.timer);
+		lender.abort.abort();
+		this.#parked.set(provider, lender);
+		queueMicrotask(() => {
+			if (this.#closed || this.#parked.get(provider) !== lender) return;
+			this.#parked.delete(provider);
+			if (this.#drop(provider)) this.#emit();
+		});
 	}
 
-	/** Re-list every source now; resolves once each listing settled. */
+	/** Re-list every active source now; resolves once each listing settled. */
 	async sync(): Promise<void> {
-		await Promise.all(Array.from(this.#lenders.values(), lender => this.#list(lender)));
+		await Promise.all(
+			Array.from(this.#lenders.values())
+				.filter(lender => this.#parked.get(lender.provider) !== lender)
+				.map(lender => this.#list(lender)),
+		);
 	}
 
 	/** Subscribe to changes of the lent logins; returns the unsubscribe. */
@@ -174,6 +197,7 @@ export class CredentialSources {
 	/** Stop every source; the logins stay readable but never change again. */
 	close(): void {
 		this.#closed = true;
+		this.#parked.clear();
 		for (const lender of this.#lenders.values()) {
 			clearInterval(lender.timer);
 			lender.abort.abort();
