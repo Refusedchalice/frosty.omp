@@ -1123,7 +1123,7 @@ export class LspTool implements AgentTool<typeof lspSchema, LspToolDetails, Them
 			// Apply the reference edits and move as one unit: a failed move rolls
 			// the reference edits back so the source, destination, and every
 			// reference file are left unchanged.
-			await applyEditsThenRename(referenceEdits, renameSource, renameDest);
+			await applyEditsThenRename(referenceEdits, renameSource, renameDest, this.session.recordFileChange);
 			summary.push(`  Renamed ${sourceLabel} → ${destLabel}`);
 
 			for (const [serverName, serverConfig] of servers) {
@@ -1858,7 +1858,7 @@ export class LspTool implements AgentTool<typeof lspSchema, LspToolDetails, Them
 								(await sendRequest(client, "codeAction/resolve", actionItem, signal)) as CodeAction,
 							applyWorkspaceEdit: edit => {
 								answer = edit;
-								return applyWorkspaceEditWithLsp(edit, this.session.cwd, signal);
+								return applyWorkspaceEditWithLsp(edit, this.session.cwd, signal, this.session.recordFileChange);
 							},
 							executeCommand: async commandItem => {
 								await sendRequest(
@@ -1974,7 +1974,12 @@ export class LspTool implements AgentTool<typeof lspSchema, LspToolDetails, Them
 						answer = result;
 						const shouldApply = apply !== false;
 						if (shouldApply) {
-							const applied = await applyWorkspaceEditWithLsp(result, this.session.cwd, signal);
+							const applied = await applyWorkspaceEditWithLsp(
+								result,
+								this.session.cwd,
+								signal,
+								this.session.recordFileChange,
+							);
 							output = `Applied rename:\n${applied.map(a => `  ${a}`).join("\n")}`;
 							// Whatever still names the old symbol was not renamed.
 							const leftover = symbolName

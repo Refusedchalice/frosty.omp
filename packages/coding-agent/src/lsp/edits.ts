@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { isEexist, isEnoent, logger } from "@oh-my-pi/pi-utils";
 import { formatPathRelativeToCwd } from "../tools/path-utils";
+import type { FileChangeReport } from "../tools/registry";
 import { ToolError } from "../tools/tool-errors";
 import type {
 	CreateFile,
@@ -157,14 +158,29 @@ export function flattenWorkspaceTextEdits(edit: WorkspaceEdit): Map<string, Text
 	return out;
 }
 
+/** Optional session file-change journal callback invoked after an LSP text edit lands on disk (#23670). */
+export type RecordLspFileChange = (change: FileChangeReport) => void | Promise<void>;
+
 /**
  * Apply text edits to a file.
  * Edits are applied in reverse order (bottom-to-top) to preserve line/character indices.
  */
-export async function applyTextEdits(filePath: string, edits: TextEdit[]): Promise<void> {
+export async function applyTextEdits(
+	filePath: string,
+	edits: TextEdit[],
+	recordFileChange?: RecordLspFileChange,
+): Promise<void> {
 	const content = await readTextFromDisk(filePath);
 	const result = applyTextEditsToString(content, edits);
 	await Bun.write(filePath, result);
+	if (recordFileChange && result !== content) {
+		await recordFileChange({
+			path: path.resolve(filePath),
+			tool: "lsp",
+			before: content,
+			after: result,
+		});
+	}
 }
 
 /** A reference file and the text edits a rename computed for it. */
@@ -189,11 +205,14 @@ export async function applyEditsThenRename(
 	references: RenameReferenceEdit[],
 	source: string,
 	dest: string,
+	recordFileChange?: RecordLspFileChange,
 ): Promise<void> {
-	const backups: Array<{ filePath: string; original: string }> = [];
+	const backups: Array<{ filePath: string; original: string; updated: string }> = [];
 	for (const { filePath, edits } of references) {
-		backups.push({ filePath, original: await readTextFromDisk(filePath) });
-		await applyTextEdits(filePath, edits);
+		const original = await readTextFromDisk(filePath);
+		const updated = applyTextEditsToString(original, edits);
+		backups.push({ filePath, original, updated });
+		await Bun.write(filePath, updated);
 	}
 	try {
 		await fs.mkdir(path.dirname(dest), { recursive: true });
@@ -201,6 +220,17 @@ export async function applyEditsThenRename(
 	} catch (err) {
 		await Promise.all(backups.map(({ filePath, original }) => Bun.write(filePath, original)));
 		throw err;
+	}
+	if (recordFileChange) {
+		for (const { filePath, original, updated } of backups) {
+			if (updated === original) continue;
+			await recordFileChange({
+				path: path.resolve(filePath),
+				tool: "lsp",
+				before: original,
+				after: updated,
+			});
+		}
 	}
 }
 
@@ -318,6 +348,7 @@ export async function applyWorkspaceEdit(
 	edit: WorkspaceEdit,
 	cwd: string,
 	onExecuted?: (change: ExecutedWorkspaceChange) => void,
+	recordFileChange?: RecordLspFileChange,
 ): Promise<WorkspaceEditResult> {
 	const applied: string[] = [];
 	const executed: ExecutedWorkspaceChange[] = [];
@@ -334,7 +365,7 @@ export async function applyWorkspaceEdit(
 		for (const op of ops) {
 			if (op.kind === "text") {
 				const filePath = uriToFile(op.uri);
-				await applyTextEdits(filePath, op.edits);
+				await applyTextEdits(filePath, op.edits, recordFileChange);
 				applied.push(`Applied ${op.edits.length} edit(s) to ${formatPathRelativeToCwd(filePath, cwd)}`);
 				record({ kind: "edit", uri: op.uri });
 			} else if (op.kind === "create") {
@@ -443,7 +474,7 @@ export async function applyWorkspaceEdit(
 			const textEdits = changes[uri];
 			if (textEdits.length === 0) continue;
 			const filePath = uriToFile(uri);
-			await applyTextEdits(filePath, textEdits);
+			await applyTextEdits(filePath, textEdits, recordFileChange);
 			applied.push(`Applied ${textEdits.length} edit(s) to ${formatPathRelativeToCwd(filePath, cwd)}`);
 			record({ kind: "edit", uri });
 		}
