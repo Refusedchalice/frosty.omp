@@ -35,6 +35,7 @@ import {
 	PLAN_MODE_CONTEXT_MESSAGE_TYPE,
 	PREWALK_PLAN_MESSAGE_TYPE,
 	REWIND_REPORT_MESSAGE_TYPE,
+	shouldRetainAbortedAssistantInContext,
 	VIBE_MODE_CONTEXT_MESSAGE_TYPE,
 } from "./messages";
 import { CONTEXT_NOTES_ENTRY_TYPE, getContextNotes, renderContextNotes } from "./context-notes";
@@ -1061,21 +1062,22 @@ export function buildBranchContext(
 		}
 	}
 
-	// Error/abort assistant turns are transcript events, not safe assistant
-	// turns to replay into the next provider request. Drop them even when a
-	// later user message follows through non-context entries (`session_exit`,
-	// labels, etc.); otherwise a resumed session replays a dead partial turn
-	// and can spend minutes reprocessing old context before the new prompt.
-	// Keep the interrupted-thinking continuity pair: convertToLlm strips the
-	// unsafe trailing thinking from that assistant and sends the hidden
-	// continuity note instead.
+	// Drop errored assistant turns and empty/thinking-only aborted turns from
+	// provider context, while retaining aborted turns that live `convertToLlm`
+	// keeps on the wire (partial text, paired tool calls, request controls, or
+	// interrupted-thinking continuity pairs) so session rebuilds never diverge
+	// from the live prompt-cache prefix (#23706).
 	if (!options?.transcript) {
 		for (let i = messages.length - 1; i >= 0; i--) {
 			const message = messages[i];
 			if (message?.role !== "assistant") continue;
 			if (message.stopReason !== "aborted" && message.stopReason !== "error") continue;
 			const next = messages[i + 1];
-			if (next?.role === "custom" && next.customType === INTERRUPTED_THINKING_MESSAGE_TYPE) continue;
+			const interruptedNext = next?.role === "custom" && next.customType === INTERRUPTED_THINKING_MESSAGE_TYPE;
+			if (interruptedNext) continue;
+			if (message.stopReason === "aborted" && shouldRetainAbortedAssistantInContext(message, false)) {
+				continue;
+			}
 			// A failed turn that emitted tool calls persists paired synthetic
 			// tool_result placeholders after it. Dropping only the assistant would
 			// strand those results with no preceding tool_use — a shape providers

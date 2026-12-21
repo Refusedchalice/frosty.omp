@@ -82,6 +82,7 @@ import type {
 	UserMessage,
 	VideoReferenceContent,
 } from "@oh-my-pi/pi-ai";
+import { shouldDropTruncatedThinkingOnlyAssistant } from "@oh-my-pi/pi-ai/providers/transform-messages";
 import { copyPerCallContextMessage, copySideRequestStart } from "@oh-my-pi/pi-ai/utils/block-symbols";
 import { isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
 import { COLLAB_PROMPT_MESSAGE_TYPE, type RichText } from "@oh-my-pi/pi-wire";
@@ -568,6 +569,26 @@ export function demoteInterruptedThinking(
 function stripDemotedThinkingForLlm(message: AssistantMessage): AssistantMessage {
 	const demoted = demoteInterruptedThinking(message);
 	return demoted ? { ...message, content: demoted.strippedContent } : message;
+}
+
+/**
+ * Whether an aborted assistant turn stays in provider context across both
+ * live conversion (`convertToLlm`) and session rebuild (`buildSessionContext`).
+ *
+ * Keeping both paths on one predicate prevents prompt-cache prefix divergence
+ * when a session with an interrupted turn is later resumed, branched, or
+ * maintained (#23706).
+ */
+export function shouldRetainAbortedAssistantInContext(
+	message: AssistantMessage,
+	interruptedNext: boolean,
+	strippedSource?: AssistantMessage,
+): boolean {
+	if (interruptedNext) return true;
+	if (message.requestControls !== undefined) return true;
+	const source = strippedSource ?? (isUserInterruptAbort(message) ? stripDemotedThinkingForLlm(message) : message);
+	if (source.content.length === 0) return false;
+	return !shouldDropTruncatedThinkingOnlyAssistant(source);
 }
 
 /** A provider-rejection turn carrying nothing but the error flag: stopReason
@@ -1376,9 +1397,11 @@ function convertOne(m: AgentMessage, interruptedNext: boolean, obfuscator?: Secr
 			// stripped whether or not they were long enough for a continuity note.
 			const userInterrupted = m.stopReason === "aborted" && isUserInterruptAbort(m);
 			const source = interruptedNext || userInterrupted ? stripDemotedThinkingForLlm(m) : m;
-			// An empty interrupted response still carries the controls its request
-			// sent (e.g. an Anthropic `tool_removal`); later requests replay them from it.
-			if (userInterrupted && !interruptedNext && source.content.length === 0 && m.requestControls === undefined) {
+			// Share the exact retention rule with `buildSessionContext` so live
+			// requests and rebuilt sessions never diverge on aborted turns (#23706).
+			// An empty interrupted response with `requestControls` (e.g. an Anthropic
+			// `tool_removal`) is kept so later requests replay those controls.
+			if (m.stopReason === "aborted" && !shouldRetainAbortedAssistantInContext(m, interruptedNext, source)) {
 				return [];
 			}
 			const converted = convertMessageToLlm(source);

@@ -1,11 +1,15 @@
 import { describe, expect, it } from "bun:test";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import { convertMessages } from "@oh-my-pi/pi-ai/providers/openai-completions";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import * as snapcompact from "@oh-my-pi/snapcompact";
 import {
 	type CompactionSummaryMessage,
+	convertToLlm,
 	INTERRUPTED_THINKING_MESSAGE_TYPE,
 	SKILL_PROMPT_MESSAGE_TYPE,
+	USER_INTERRUPT_LABEL,
 	wrapSteeringForModel,
 } from "../../src/session/messages";
 import {
@@ -331,15 +335,39 @@ describe("buildSessionContext failed replay tails", () => {
 	});
 
 	const text = (t: string) => [{ type: "text" as const, text: t }];
+	const thinking = (t: string) => [{ type: "thinking" as const, thinking: t }];
 	const failedToolTurn = [user("go"), assistant("error", [toolCall("call-1")]), syntheticResult("call-1")];
+	const controlOnlyAbort = {
+		...(assistant("aborted", []) as AssistantMessage),
+		errorMessage: USER_INTERRUPT_LABEL,
+		requestControls: {
+			messageIndex: 0,
+			tools: { declared: ["read", "grep"], deferred: [], active: ["read"] },
+		},
+	} satisfies AssistantMessage;
 
 	it.each([
-		["omits a terminal aborted assistant", [user("go"), assistant("aborted", text("partial"))], ["user:go"]],
+		["omits an empty terminal aborted assistant", [user("go"), assistant("aborted", [])], ["user:go"]],
+		[
+			"omits a thinking-only aborted assistant without continuity",
+			[user("go"), assistant("aborted", thinking("brief reasoning"))],
+			["user:go"],
+		],
 		["omits a terminal error assistant", [user("go"), assistant("error", text("rejected"))], ["user:go"]],
 		[
-			"omits an earlier aborted assistant before a later user",
+			"keeps a partial aborted assistant to match live convertToLlm (#23706)",
 			[user("first"), assistant("aborted", text("partial")), user("retry")],
-			["user:first", "user:retry"],
+			["user:first", "assistant:aborted", "user:retry"],
+		],
+		[
+			"keeps a terminal aborted assistant with partial text to match live context (#23706)",
+			[user("go"), assistant("aborted", text("partial"))],
+			["user:go", "assistant:aborted"],
+		],
+		[
+			"keeps an empty aborted assistant carrying requestControls",
+			[user("go"), controlOnlyAbort, user("next")],
+			["user:go", "assistant:aborted", "user:next"],
 		],
 		[
 			"keeps an aborted assistant followed by hidden interrupted-thinking continuity",
@@ -349,6 +377,52 @@ describe("buildSessionContext failed replay tails", () => {
 		["drops synthetic results paired with a dropped failed tool-call turn", failedToolTurn, ["user:go"]],
 	])("normal context %s", (_label, items, expected) => {
 		expect(shape(buildSessionContext(chain(...items)).messages)).toEqual(expected);
+	});
+
+	it("produces the exact same Chat Completions wire prefix before and after session rebuild (#23706)", () => {
+		const completionsModel = getBundledModel("mistral", "mistral-large-latest");
+		const interrupted: AssistantMessage = {
+			...(assistant("aborted", [
+				{ type: "text", text: "partial answer before Esc" },
+				{ type: "thinking", thinking: "short tail" },
+			]) as AssistantMessage),
+			api: completionsModel.api,
+			provider: completionsModel.provider,
+			model: completionsModel.id,
+			errorMessage: USER_INTERRUPT_LABEL,
+		};
+		const emptyAbort: AssistantMessage = {
+			...(assistant("aborted", []) as AssistantMessage),
+			api: completionsModel.api,
+			provider: completionsModel.provider,
+			model: completionsModel.id,
+			errorMessage: USER_INTERRUPT_LABEL,
+		};
+		const liveHistory: AgentMessage[] = [
+			user("first question"),
+			interrupted,
+			user("follow-up"),
+			emptyAbort,
+			user("second follow-up"),
+		];
+		const rebuiltHistory = buildSessionContext(chain(...liveHistory)).messages;
+
+		const liveLlm = convertToLlm(liveHistory, completionsModel);
+		const rebuiltLlm = convertToLlm(rebuiltHistory, completionsModel);
+		expect(rebuiltLlm).toEqual(liveLlm);
+
+		const liveWire = convertMessages(
+			completionsModel,
+			{ systemPrompt: [], messages: liveLlm, tools: [] },
+			completionsModel.compat,
+		);
+		const rebuiltWire = convertMessages(
+			completionsModel,
+			{ systemPrompt: [], messages: rebuiltLlm, tools: [] },
+			completionsModel.compat,
+		);
+		expect(rebuiltWire).toEqual(liveWire);
+		expect(rebuiltWire.map(m => m.role)).toEqual(["user", "assistant", "user", "user"]);
 	});
 
 	it("preserves failed turns verbatim in transcript mode", () => {
