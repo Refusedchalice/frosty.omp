@@ -223,7 +223,7 @@ frosty.omp -c                    # continue most recent session
 OMP_PROFILE=frosty frosty.omp    # isolate config/sessions from ~/.omp
 ```
 
-Your official upstream `/home/chalice/.local/bin/omp` binary is untouched and works side-by-side.
+Your official upstream `~/.local/bin/omp` binary is untouched and works side-by-side.
 
 ## Common Dev Commands
 
