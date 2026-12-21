@@ -16,4 +16,12 @@ class "mistral" {
 			thinking-efforts "minimal" "low" "medium" "high" "xhigh"
 		}
 	}
+	// Mistral 5 models control temperature via `reasoning_effort` and reject
+	// explicit `temperature` (e.g. `temperature: 0` on judgment, session-title,
+	// and MCP routing-hint side requests) with HTTP 400 param=3051 (#23711).
+	// Omit `temperature` for Mistral 5 models while keeping `reasoning_effort`
+	// and other sampling parameters intact.
+	models "*mistral-5-*" "*mistral-5.*" {
+		sampling-parameters "top_p"
+	}
 }
